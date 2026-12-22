@@ -1,0 +1,13 @@
+{
+  "name": "nyxsmith",
+  "build": { "dockerfile": "Dockerfile" },
+  "remoteUser": "dev",
+  "init": true,
+  "runArgs": ["--cap-drop=ALL", "--security-opt=no-new-privileges"],
+  "mounts": ["source=nyxsmith-dev-cache,target=/home/dev/.cache,type=volume"],
+  "customizations": {
+    "vscode": {
+      "extensions": ["golang.go"]
+    }
+  }
+}

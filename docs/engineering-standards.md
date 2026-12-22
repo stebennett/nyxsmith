@@ -1,6 +1,6 @@
 # Local Agent Orchestrator — Engineering Standards
 
-**Version:** 1.1  
+**Version:** 1.2  
 **Date:** 22 December 2026  
 **Status:** Adopted contributor standard for this repository  
 **Audience:** Human and AI agents implementing the harness
@@ -95,6 +95,7 @@ Issue #<number>; approved requirement / slice.
 
 ### 5.1 Toolchain and dependencies
 
+- All development MUST happen in the dev container defined in `.devcontainer/`, for human and AI contributors alike. It pins the Go toolchain and project tools; change them there, not on the host. Two kinds of work run on the Mac host instead: checks that need real macOS (native builds and tests, process and filesystem isolation, browser checks) and authorised live tests with provider subscriptions. The container is Linux, so a pass inside it is not evidence of macOS behaviour. Never copy or mount provider or GitHub credentials into it; push and open PRs from the host.
 - Pin the supported Go version and modules in `go.mod`/`go.sum`; verify clean dependency resolution/build. The production target is macOS. Validate architecture compatibility on actual supported Macs in Phase 0, not just compile targets.
 - Prefer standard library `net/http`, `html/template`, `embed`, `encoding/json`, `database/sql`, `os/exec`, `context`, `log/slog` and `testing`. Follow approved SQLite/YAML/runner choices from validated specification.
 - Add dependencies only after checking licence, maintenance, trust, footprint, necessity and version pin. Explain why existing packages/stdlib cannot meet the requirement. Avoid a new framework, ORM or code generator merely to reduce a few lines. Do not fetch/execute unpinned installer scripts or runtime packages.
