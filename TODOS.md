@@ -24,6 +24,8 @@ The spec is a proposed baseline: its integration choices stay conditional until 
 | ID | Decision | Working assumption | Blocks |
 | --- | --- | --- | --- |
 | D-3 | Where does this backlog live once the repo is on GitHub? `AGENTS.md` expects tickets to be issues. | This file only; never keep both | Nothing yet |
+| D-5 | Do Anthropic's terms allow nyxsmith to offer Claude subscription sign-in to other people? | Driver's personal use only | Anyone else using nyxsmith |
+| D-6 | Does the driver accept documented GitHub behaviour in place of live tests? The test plan's GO rule does not allow it. | Assume it for now; never record it as PASS | G-01 |
 
 ---
 
@@ -77,42 +79,50 @@ Needs: S-02, S-04 · Trace: standards §4.2, §5.1, §6.3, §11
 
 Goal: prove the risky integrations on the driver's Mac. All code here is disposable and lives in `spikes/`. Record each case as PASS, FAIL, BLOCKED or DEFERRED with its evidence source (REAL, CONTROLLED FAULT or SIMULATED).
 
+**No GitHub test repositories (F-01).** Live GitHub steps in F-03, P0-03 and P0-05 to P0-09 use a fake GitHub or a local bare Git remote instead. Record what rests on GitHub's documentation as assumed, not PASS (D-6).
+
 Suggested order: F tickets, then the sign-in and billing cases (01.1, 01.2, 02.1, 02.2) before anything else. If either provider fails there, the product needs a driver decision before more is built.
 
 ### F-01 Preflight and approvals [driver]
 Needs: S-01 · Trace: test plan §3, §3.1
 
-- [ ] Approve two disposable test repositories, public so branch protection needs no paid plan (was D-4), plus subscriptions and a finite allowance of live agent calls
-- [ ] Confirm paid overage is off for each provider; if it can't be confirmed, that provider is BLOCKED
-- [ ] Configure CI and branch rules on the test repos, with no bypass for the broker account
-- [ ] Provide a separate login profile for first-sign-in tests
-- [ ] Record machine, OS, toolchain, provider and GitHub plan details, with no personal identifiers
+Evidence: [preflight report](spikes/reports/f-01-preflight.md)
+
+- [x] Approve the subscriptions and a finite allowance: up to 40 short turns per provider, stopping if any plan window passes 50% used
+- [x] Decide on GitHub test repositories (was D-4): none. GitHub features are assumed to work as documented, so there is no test CI or branch rules to configure
+- [x] Confirm paid overage is off for each provider (stated by the driver; each run must still check it)
+- [x] Approve separate login profiles for first-sign-in tests: empty config folders with the existing accounts
+- [x] Record machine, OS, toolchain, provider and GitHub plan details, with no personal identifiers
 
 ### F-02 Check current official documentation
 Needs: none · Trace: test plan §3.1, §7
 
-- [ ] Codex: supported subscription auth, ACP adapter and App Server status
-- [ ] Claude: subscription eligibility for the Agent SDK and ACP adapter, and overage behaviour
-- [ ] GitHub: issue dependencies, expected-head merge, draft PR and ruleset availability by plan
-- [ ] Record findings with links, dates and versions; raise any hard-constraint conflict before live tests
+Evidence: [documentation report](spikes/reports/f-02-official-docs.md)
+
+- [x] Codex: supported subscription auth, ACP adapter and App Server status
+- [x] Claude: subscription eligibility for the Agent SDK and ACP adapter, and overage behaviour
+- [x] GitHub: issue dependencies, expected-head merge, draft PR and ruleset availability by plan
+- [x] Record findings with links, dates and versions; raise any hard-constraint conflict before live tests
 
 ### F-03 Reusable test fixture
 Needs: S-03 · Trace: test plan §3.2
 
-- [ ] Script creates the small Go repo with the known boundary bug, CI and a controllable failing commit
-- [ ] Script seeds issues A to F plus enough issues to paginate, recording the real IDs
-- [ ] Canaries with known hashes: canonical checkout, second worktree, protected directory, symlinks
-- [ ] Synthetic credential file and inert token pattern for redaction tests
-- [ ] The script refuses any repository not on the approved list
+Code and usage: [spikes](spikes/README.md)
+
+- [x] Script creates the small Go repo with the known boundary bug, CI and a controllable failing commit
+- [x] Script seeds issues A to F plus enough issues to paginate, recording the IDs that the fake GitHub returns
+- [x] Canaries with known hashes: canonical checkout, second worktree, protected directory, symlinks
+- [x] Synthetic credential file and inert token pattern for redaction tests
+- [x] The script refuses any repository not on the approved list
 
 ### F-04 Spike probe and fakes
 Needs: S-03 · Trace: test plan §3.3
 
-- [ ] Loopback-only page: choose runner, see status, sign in, run, stream, answer, cancel, resume
-- [ ] Fake and real runs are unmistakable on screen
-- [ ] Deterministic fake runtime and fake GitHub, with fault injection
-- [ ] Child processes start with a clean, allowlisted environment
-- [ ] Evidence record writer that uses the plan's template and redacts secrets
+- [x] Loopback-only page: choose runner, see status, sign in, run, stream, answer, cancel, resume (fake runner only; P0-01 and P0-02 connect the real ones)
+- [x] Fake and real runs are unmistakable on screen
+- [x] Deterministic fake runtime and fake GitHub, with fault injection
+- [x] Child processes start with a clean, allowlisted environment
+- [x] Evidence record writer that uses the plan's template and redacts secrets
 
 ### P0-01 Codex subscription execution
 Needs: F-01, F-02, F-03, F-04 · Trace: FR-03, FR-04, FR-13, FR-18, FR-19, AC-19, ADR-003
