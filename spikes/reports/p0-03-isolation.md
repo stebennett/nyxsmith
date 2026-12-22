@@ -14,7 +14,7 @@ That boundary is an agent, its tools and the commands it starts. It does not inc
 
 - **Attempts:** a small program tries 43 actions and records what the operating system allowed. A control run without limits must succeed at all 43, or a denial would prove nothing.
 - **Real programs, scripted model:** the pinned Codex and Claude programs were given fixed tool calls by a local stand-in for the model. Every attempt was made, whatever a model would choose, and no account was used. This covered all five roles, including each provider's own file tools.
-- **Live:** the same attempts ran on the driver's subscriptions as implementer and planner on the final code (`25843a6`), and as implementer and reviewer on `1fe6938`. Nothing differed from the scripted runs.
+- **Live:** the same attempts ran on the driver's subscriptions as implementer and planner on the final code (`25843a6`), with the same results as the scripted runs. Earlier live runs as implementer and reviewer on `1fe6938` made 40 attempts. The three added later found that Claude's commands could read temporary folders, which `25843a6` fixed.
 
 Tested on macOS 27.3 arm64 with the versions in the [P0-01 and P0-02 report](p0-01-p0-02-subscription-runners.md). Live prompts so far: about 25 Codex and 28 Claude, of 40 each.
 
@@ -74,6 +74,7 @@ The result was the same for both providers.
 | A restricted process cannot start another sandbox on macOS | The harness cannot wrap an adapter in a sandbox of its own and keep the provider's |
 | An agent can rewrite its worktree's `.git` file or add a nested repository when limits fail | The broker names the Git folder itself, turns off hooks and refuses nested repositories |
 | Agents cannot commit | The checkpoint tool must be the only way to save work |
+| Both providers load the driver's shell startup files and save a copy for commands | A startup file that exports a key would put it back after the harness removed it. None did here, but a shell plugin started a helper process that kept running after the agent ended: 96 were found after these tests. Cleanup by process group misses them. Give agents an empty shell setup before production; this is not built or tested yet. |
 | Commands cannot open a local port | Tests that start a local server fail in the sandbox. P0-04 must decide how such projects run their tests. |
 | The harness's tool token was not in process arguments or saved profiles | A per-run token in a header is suitable for P0-04 |
 
