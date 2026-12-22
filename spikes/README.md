@@ -7,6 +7,10 @@ Disposable code for Phase 0. It is not part of the harness and is not a base for
 | `cmd/fixture`, `fixtures` | Create a test project: a Go repository with a known bug, a seeded fake GitHub and canary files |
 | `cmd/probe`, `probe` | Local web page to run an agent, answer it, cancel, resume and save evidence |
 | `adapters` | ACP v1 client that supervises an agent process |
+| `isolation`, `cmd/attempt` | Limits for each role, and a program that tries to get past them |
+| `scriptmodel` | Stand-in for a provider's model, to drive the real agent programs |
+| `gateway` | Tools that each role may use, over MCP |
+| `broker` | The only code that commits and pushes for an agent |
 | `runtimes` | Pinned Codex and Claude ACP adapters |
 | `fakeagent` | Scripted agent that calls no model |
 | `fakegithub` | Stand-in for GitHub's REST API, with fault injection |
@@ -43,7 +47,7 @@ To see a particular behaviour, choose a fake scenario on the page. Evidence is s
 
 - **Fake results are SIMULATED.** They show that our own logic works, not how a provider or GitHub behaves. The evidence writer refuses a REAL record from a fake run.
 - **Each prompt to a real agent needs a passed billing check.** Anything unknown blocks the run. See the [report](reports/p0-01-p0-02-subscription-runners.md).
-- **The agent is not sandboxed yet.** It runs in the fixture's first worktree with a clean environment, but nothing stops it leaving. P0-03 tests that.
+- **Only runs with a role are limited.** Choose a role and unit on the page. A run without a role is for sign-in tests and is not confined. See the [report](reports/p0-03-isolation.md).
 - **Ending an agent ends every process it started.** The process tree is scanned once a second, so a command started just before a crash could survive.
 - **Redaction works on one piece of text at a time.** A secret split across two streamed messages is not caught on screen or in the event log.
 - **Runs are kept in memory.** Restarting the probe loses them; recovery is tested in P0-04 and P0-09.
