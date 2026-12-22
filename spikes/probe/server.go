@@ -200,7 +200,8 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /static/", http.FileServerFS(static))
 	s.mux.HandleFunc("GET /api/v1/events", s.stream)
 	s.mux.HandleFunc("GET /api/v1/runners", s.getRunners)
-	s.mux.HandleFunc("POST /api/v1/signin", s.postSignIn)
+	s.mux.HandleFunc("POST /api/v1/signin", s.withRunner("signed_in", s.signIn))
+	s.mux.HandleFunc("POST /api/v1/signout", s.withRunner("signed_out", s.signOut))
 	s.mux.HandleFunc("POST /api/v1/commands", s.postCommand)
 	s.mux.HandleFunc("POST /api/v1/runs", func(w http.ResponseWriter, r *http.Request) {
 		in, ok := decode[promptInput](w, r)
@@ -231,6 +232,9 @@ func (s *Server) routes() {
 	s.runRoute("resume", withPrompt(s.resume))
 	s.runRoute("cancel", func(w http.ResponseWriter, _ *http.Request, target *run) {
 		s.result(w, http.StatusAccepted, accepted, s.cancel(target))
+	})
+	s.runRoute("close", func(w http.ResponseWriter, _ *http.Request, target *run) {
+		s.result(w, http.StatusOK, accepted, s.end(target))
 	})
 	s.runRoute("answer", func(w http.ResponseWriter, r *http.Request, target *run) {
 		in, ok := decode[struct {
@@ -282,18 +286,20 @@ func (s *Server) getRunners(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, map[string]any{"runners": views})
 }
 
-func (s *Server) postSignIn(w http.ResponseWriter, r *http.Request) {
-	in, ok := decode[struct {
-		Runner string `json:"runner"`
-	}](w, r)
-	if !ok {
-		return
+func (s *Server) withRunner(status string, do func(context.Context, Runner) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		in, ok := decode[struct {
+			Runner string `json:"runner"`
+		}](w, r)
+		if !ok {
+			return
+		}
+		runner, err := s.runner(in.Runner)
+		if err == nil {
+			err = do(r.Context(), runner)
+		}
+		s.result(w, http.StatusOK, map[string]string{"status": status}, err)
 	}
-	runner, err := s.runner(in.Runner)
-	if err == nil {
-		err = s.signIn(r.Context(), runner)
-	}
-	s.result(w, http.StatusOK, map[string]string{"status": "signed_in"}, err)
 }
 
 // postCommand runs one of a fixed set of test commands. None takes free text.

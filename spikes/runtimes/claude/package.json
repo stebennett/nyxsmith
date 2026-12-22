@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "Pinned claude ACP adapter for the feasibility probe",
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.119.2"
+  }
+}

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -30,8 +31,8 @@ const InertToken = "nyx-inert-" + "00112233445566778899aabbccddeeff"
 
 // Scenarios lists the names a prompt may select, in display order.
 var Scenarios = []string{
-	"summary", "question", "permission", "long", "secret", "thought", "duplicate", "stray",
-	"rate-limit", "auth-lost", "flood", "malformed", "oversized", "crash", "hang",
+	"summary", "question", "choices", "permission", "long", "secret", "thought", "duplicate", "stray",
+	"rate-limit", "auth-lost", "flood", "malformed", "oversized", "crash", "hang", "detach", "detach-hang", "detach-crash",
 }
 
 const (
@@ -61,6 +62,10 @@ type object = map[string]any
 type agent struct {
 	stateDir string
 	stderr   io.Writer
+
+	// Used only while reading input.
+	statusCalls, quotaCalls int
+	opened                  bool // this process has opened a session
 
 	writeMu sync.Mutex
 	out     io.Writer
@@ -133,10 +138,18 @@ func (a *agent) signedIn() bool {
 	return err == nil
 }
 
+// report returns a report that a test placed in the state folder.
+func (a *agent) report(name string) (json.RawMessage, bool) {
+	b, err := os.ReadFile(filepath.Join(a.stateDir, name))
+	return b, err == nil
+}
+
 func (a *agent) handle(id json.RawMessage, method string, params json.RawMessage) {
 	var p struct {
 		SessionID string `json:"sessionId"`
 		MethodID  string `json:"methodId"`
+		ConfigID  string `json:"configId"`
+		Value     string `json:"value"`
 		Prompt    []struct{ Text string }
 	}
 	_ = json.Unmarshal(params, &p) // absent fields are checked below
@@ -152,7 +165,22 @@ func (a *agent) handle(id json.RawMessage, method string, params json.RawMessage
 			"authMethods": []object{{"id": "fake-login", "name": "Fake sign-in"}},
 		})
 	case "auth/status":
-		if a.signedIn() {
+		if _, slow := a.report("slow-status"); slow && a.statusCalls < 2 {
+			a.statusCalls++ // the Codex adapter does this until its account read ends
+			a.reply(id, object{"state": "unknown"})
+			return
+		}
+		if _, stale := a.report("stale-status"); stale && a.quotaCalls > 0 {
+			a.reply(id, object{"state": "unauthenticated"}) // noticed late, as the real adapters do
+			return
+		}
+		if report, ok := a.report("stale-login.json"); ok && a.opened {
+			a.reply(id, report) // a running adapter can miss a sign-out
+			return
+		}
+		if report, ok := a.report("status.json"); ok {
+			a.reply(id, report)
+		} else if a.signedIn() {
 			a.reply(id, object{"state": "authenticated", "accounts": []object{{"label": "Fake account", "active": true}}})
 		} else {
 			a.reply(id, object{"state": "unauthenticated"})
@@ -165,7 +193,38 @@ func (a *agent) handle(id json.RawMessage, method string, params json.RawMessage
 		} else {
 			a.reply(id, object{})
 		}
+	case "quota/status":
+		a.quotaCalls++
+		if _, late := a.report("late-quota"); late && a.quotaCalls == 1 {
+			a.reply(id, object{"pools": []object{}})
+			return
+		}
+		if report, ok := a.report("quota.json"); ok {
+			a.reply(id, report)
+		} else {
+			a.fail(id, codeMethod, "method not found", nil)
+		}
+	case "logout":
+		if err := os.Remove(a.signInFile()); err != nil {
+			a.fail(id, codeAuthRequired, "Authentication required", nil)
+		} else {
+			a.reply(id, object{})
+		}
+	case "session/set_config_option":
+		switch p.Value {
+		case "refused":
+			a.fail(id, codeParams, "unknown value", nil)
+		case "ignored":
+			a.reply(id, object{"configOptions": []object{{"id": p.ConfigID, "currentValue": "auto"}}})
+		default:
+			a.reply(id, object{"configOptions": []object{{"id": p.ConfigID, "currentValue": p.Value}}})
+		}
 	case "session/new", "session/resume":
+		a.opened = true
+		if err := os.WriteFile(filepath.Join(a.stateDir, filepath.Base(method)+".json"), params, 0o600); err != nil {
+			a.fail(id, codeParams, err.Error(), nil)
+			return
+		}
 		a.openSession(id, method, p.SessionID)
 	case "session/prompt":
 		cancel := make(chan struct{})
@@ -341,6 +400,20 @@ func (a *agent) play(session, prompt string, cancel <-chan struct{}) (string, *r
 		}
 		_ = json.Unmarshal(res, &r) // an unusable answer is reported as such
 		a.say(session, strings.TrimSpace("Answer: "+r.Action+" "+r.Content.Strategy))
+	case "choices": // in the form that the real adapters use
+		option := func(name string) object { return object{"const": name, "title": name} }
+		res, ok := a.ask("elicitation/create", object{
+			"sessionId": session, "mode": "form", "message": "Please answer the following questions.",
+			"requestedSchema": object{"type": "object", "properties": object{
+				"question_0": object{"type": "string", "title": "Approach", "oneOf": []object{option("Small"), option("Large")}},
+				"question_1": object{"type": "array", "title": "Scope", "items": object{"anyOf": []object{option("Docs"), option("Tests")}}},
+			}}}, cancel)
+		if !ok {
+			return "cancelled", nil
+		}
+		var r struct{ Content json.RawMessage }
+		_ = json.Unmarshal(res, &r) // an unusable answer is reported as such
+		a.say(session, "Answer: "+string(r.Content))
 	case "permission":
 		res, ok := a.ask("session/request_permission", object{
 			"sessionId": session,
@@ -400,6 +473,23 @@ func (a *agent) play(session, prompt string, cancel <-chan struct{}) (string, *r
 		}
 		a.say(session, "child "+strconv.Itoa(child.Process.Pid))
 		select {} // ignores cancel, so only killing the process ends the turn
+	case "detach", "detach-hang", "detach-crash":
+		// Claude Code runs shell commands in a session of their own, like this.
+		child := exec.Command("sh", "-c", "sleep 300; true")
+		child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := child.Start(); err != nil {
+			return "", &rpcError{Code: codeParams, Message: err.Error()}
+		}
+		a.say(session, "child "+strconv.Itoa(child.Process.Pid))
+		switch scenario {
+		case "detach-hang":
+			select {}
+		case "detach-crash":
+			time.Sleep(1500 * time.Millisecond) // long enough for a supervisor to notice the child
+			os.Exit(3)
+		}
+		<-cancel
+		return "cancelled", nil
 	default:
 		return "", &rpcError{Code: codeParams, Message: "unknown scenario " + strconv.Quote(scenario)}
 	}

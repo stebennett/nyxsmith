@@ -3,10 +3,12 @@
 package adapters
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -45,6 +47,17 @@ type Config struct {
 	Command      []string          // absolute path and arguments
 	ExtraEnv     map[string]string // checked by childenv.Build
 	SignInMethod string            // the ACP authentication method to use
+
+	// SignInCommand runs instead of SignInMethod if the agent has no method for
+	// its subscription sign-in. It must finish without terminal input.
+	SignInCommand []string
+	// Policy is required for a real agent. Each prompt is sent only after the
+	// agent's own reports satisfy it.
+	Policy Policy
+	// SessionOptions are set, and must be confirmed, before the first prompt.
+	SessionOptions map[string]string
+	// SessionMeta is the agent's own extension data for each session.
+	SessionMeta map[string]any
 }
 
 // EventKind classifies an Event.
@@ -57,7 +70,9 @@ const (
 	Question EventKind = "question" // needs an Answer with Content
 	Approval EventKind = "approval" // needs an Answer with an Option
 	Resolved EventKind = "resolved" // the request with this ID was answered
-	Other    EventKind = "other"    // an update type this client does not handle
+	// BillingChecked records the reports that allowed a prompt.
+	BillingChecked EventKind = "billing"
+	Other          EventKind = "other" // an update type this client does not handle
 )
 
 // Event is one public update from an agent.
@@ -78,6 +93,7 @@ type Request struct {
 // Field is one value a question asks for.
 type Field struct {
 	Name     string   `json:"name"`
+	Title    string   `json:"title,omitempty"`
 	Choices  []string `json:"choices,omitempty"` // empty means free text
 	Required bool     `json:"required"`
 }
@@ -134,6 +150,7 @@ func classify(e *rpcError) error {
 type pendingRequest struct {
 	id       json.RawMessage
 	approval bool
+	lists    map[string]bool // fields that take a list of choices
 	Request
 }
 
@@ -152,6 +169,7 @@ type Client struct {
 	requests map[string]pendingRequest
 	nextReq  int
 	turnDone chan struct{} // closed when the running turn ends; nil between turns
+	stopping bool          // the running turn was interrupted
 }
 
 // Start runs the agent in dir and agrees the protocol version. It calls sink in
@@ -159,6 +177,9 @@ type Client struct {
 func Start(ctx context.Context, cfg Config, dir string, sink func(Event)) (*Client, error) {
 	if len(cfg.Command) == 0 {
 		return nil, fmt.Errorf("agent %s has no command", cfg.Name)
+	}
+	if cfg.Kind == Real && cfg.Policy == "" {
+		return nil, fmt.Errorf("%w: agent %s has no billing policy", ErrBilling, cfg.Name)
 	}
 	env, err := childenv.Build(os.Environ(), cfg.ExtraEnv)
 	if err != nil {
@@ -222,14 +243,8 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	if !c.status {
 		return Status{State: "unknown"}, nil
 	}
-	var res struct {
-		State    string
-		Accounts []struct {
-			Label  string
-			Active bool
-		}
-	}
-	if err := c.conn.call(ctx, "auth/status", object{}, &res); err != nil {
+	res, err := c.authReport(ctx)
+	if err != nil {
 		return Status{State: "unknown"}, err
 	}
 	s := Status{State: res.State}
@@ -244,9 +259,12 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	return s, nil
 }
 
-// SignIn runs the configured sign-in method and waits for it to finish.
-func (c *Client) SignIn(ctx context.Context) error {
-	return c.conn.call(ctx, "authenticate", object{"methodId": c.cfg.SignInMethod}, nil)
+func (c *Client) sessionParams() object {
+	params := object{"cwd": c.dir, "mcpServers": []any{}}
+	if c.cfg.SessionMeta != nil {
+		params["_meta"] = c.cfg.SessionMeta
+	}
+	return params
 }
 
 // NewSession opens a session and returns its ID.
@@ -254,14 +272,13 @@ func (c *Client) NewSession(ctx context.Context) (string, error) {
 	var res struct {
 		SessionID string `json:"sessionId"`
 	}
-	if err := c.conn.call(ctx, "session/new", object{"cwd": c.dir, "mcpServers": []any{}}, &res); err != nil {
+	if err := c.conn.call(ctx, "session/new", c.sessionParams(), &res); err != nil {
 		return "", err
 	}
 	if res.SessionID == "" {
 		return "", fmt.Errorf("%w: the new session has no ID", ErrProtocol)
 	}
-	c.setSession(res.SessionID)
-	return res.SessionID, nil
+	return res.SessionID, c.openSession(ctx, res.SessionID)
 }
 
 // ResumeSession reopens a session that an earlier process created.
@@ -269,18 +286,40 @@ func (c *Client) ResumeSession(ctx context.Context, id string) error {
 	if !c.resume {
 		return errors.New("this agent cannot resume sessions")
 	}
-	params := object{"sessionId": id, "cwd": c.dir, "mcpServers": []any{}}
+	params := c.sessionParams()
+	params["sessionId"] = id
 	if err := c.conn.call(ctx, "session/resume", params, nil); err != nil {
 		return err
 	}
-	c.setSession(id)
-	return nil
+	return c.openSession(ctx, id)
 }
 
-func (c *Client) setSession(id string) {
+// openSession applies the session options and then allows prompts.
+func (c *Client) openSession(ctx context.Context, id string) error {
+	for _, name := range slices.Sorted(maps.Keys(c.cfg.SessionOptions)) {
+		want := c.cfg.SessionOptions[name]
+		var res struct {
+			ConfigOptions []struct {
+				ID           string
+				CurrentValue any
+			}
+		}
+		params := object{"sessionId": id, "configId": name, "value": want}
+		if err := c.conn.call(ctx, "session/set_config_option", params, &res); err != nil {
+			return fmt.Errorf("set session option %s: %w", name, err)
+		}
+		confirmed := false
+		for _, o := range res.ConfigOptions {
+			confirmed = confirmed || o.ID == name && o.CurrentValue == want
+		}
+		if !confirmed {
+			return fmt.Errorf("the agent did not confirm session option %s = %s", name, want)
+		}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.session = id
+	return nil
 }
 
 // Prompt runs one turn and returns the agent's stop reason.
@@ -291,7 +330,7 @@ func (c *Client) Prompt(ctx context.Context, text string) (string, error) {
 		return "", errors.New("no session is ready for a prompt")
 	}
 	session, done := c.session, make(chan struct{})
-	c.turnDone = done
+	c.turnDone, c.stopping = done, false
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
@@ -300,6 +339,19 @@ func (c *Client) Prompt(ctx context.Context, text string) (string, error) {
 		c.mu.Unlock()
 		close(done)
 	}()
+	if c.cfg.Policy != "" {
+		summary, err := c.CheckBilling(ctx)
+		if err != nil {
+			return "", err
+		}
+		c.sink(Event{Kind: BillingChecked, Text: summary})
+	}
+	c.mu.Lock()
+	stopping := c.stopping
+	c.mu.Unlock()
+	if stopping {
+		return "cancelled", nil
+	}
 	var res struct {
 		StopReason string `json:"stopReason"`
 	}
@@ -318,6 +370,7 @@ func (c *Client) Prompt(ctx context.Context, text string) (string, error) {
 func (c *Client) Interrupt(grace time.Duration) bool {
 	c.mu.Lock()
 	session, done := c.session, c.turnDone
+	c.stopping = true
 	open := make([]string, 0, len(c.requests))
 	for id := range c.requests {
 		open = append(open, id)
@@ -383,7 +436,7 @@ func (r pendingRequest) result(a Answer) (any, error) {
 	if a.Action != "accept" {
 		return object{"action": a.Action}, nil
 	}
-	known := 0
+	known, content := 0, object{}
 	for _, f := range r.Fields {
 		value, ok := a.Content[f.Name]
 		if ok {
@@ -395,11 +448,16 @@ func (r pendingRequest) result(a Answer) (any, error) {
 		if ok && len(f.Choices) > 0 && !slices.Contains(f.Choices, value) {
 			return nil, fmt.Errorf("%q is not a choice for %s", value, f.Name)
 		}
+		if ok && r.lists[f.Name] {
+			content[f.Name] = []string{value}
+		} else if ok {
+			content[f.Name] = value
+		}
 	}
 	if known != len(a.Content) {
 		return nil, errors.New("the answer has a field that was not asked for")
 	}
-	return object{"action": "accept", "content": a.Content}, nil
+	return object{"action": "accept", "content": content}, nil
 }
 
 // describe records what the driver chose, in the words they saw.
@@ -415,7 +473,7 @@ func (r pendingRequest) describe(a Answer) string {
 	var chosen []string
 	for _, f := range r.Fields {
 		if value, ok := a.Content[f.Name]; ok {
-			chosen = append(chosen, f.Name+": "+value)
+			chosen = append(chosen, cmp.Or(f.Title, f.Name)+": "+value)
 		}
 	}
 	return strings.Join(chosen, ", ")
@@ -466,9 +524,32 @@ func (c *Client) update(params json.RawMessage) {
 		c.sink(Event{Kind: Tool, Text: p.Update.Title})
 	case "agent_thought_chunk":
 		// Hidden reasoning is never recorded.
+	case "tool_call_update", "usage_update", "available_commands_update", "session_info_update", "config_option_update", "current_mode_update":
+		// Bookkeeping that the probe does not show.
 	default:
 		c.sink(Event{Kind: Other, Text: p.Update.Kind})
 	}
+}
+
+// property is one field of a question's form. Choices are plain values or
+// titled constants, and a list field keeps them under items.
+type property struct {
+	Type  string
+	Title string
+	Enum  []string
+	OneOf []struct{ Const string }
+	Items struct {
+		Enum  []string
+		AnyOf []struct{ Const string }
+	}
+}
+
+func (p property) choices() []string {
+	choices := slices.Concat(p.Enum, p.Items.Enum)
+	for _, c := range slices.Concat(p.OneOf, p.Items.AnyOf) {
+		choices = append(choices, c.Const)
+	}
+	return choices
 }
 
 // request records a question or permission request until the driver answers.
@@ -480,11 +561,11 @@ func (c *Client) request(m message) {
 		ToolCall  struct{ Title string }
 		Options   []struct{ OptionID, Name string }
 		Schema    struct {
-			Properties map[string]struct{ Enum []string }
+			Properties map[string]property
 			Required   []string
 		} `json:"requestedSchema"`
 	}
-	r := pendingRequest{id: m.ID, approval: m.Method == "session/request_permission"}
+	r := pendingRequest{id: m.ID, approval: m.Method == "session/request_permission", lists: map[string]bool{}}
 	err := json.Unmarshal(m.Params, &p)
 	if err != nil || m.ID == nil || !c.isCurrent(p.SessionID) || !r.approval && p.Mode != "form" {
 		c.reject(m.ID, codeInvalidParams, "request not supported")
@@ -499,7 +580,9 @@ func (c *Client) request(m message) {
 		r.Options = append(r.Options, Option{ID: o.OptionID, Name: o.Name})
 	}
 	for name, property := range p.Schema.Properties {
-		r.Fields = append(r.Fields, Field{Name: name, Choices: property.Enum, Required: slices.Contains(p.Schema.Required, name)})
+		r.Fields = append(r.Fields, Field{Name: name, Title: property.Title, Choices: property.choices(),
+			Required: slices.Contains(p.Schema.Required, name)})
+		r.lists[name] = property.Type == "array"
 	}
 	slices.SortFunc(r.Fields, func(a, b Field) int { return strings.Compare(a.Name, b.Name) })
 	c.mu.Lock()

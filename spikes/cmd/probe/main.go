@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"syscall"
@@ -44,6 +45,8 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("probe", flag.ContinueOnError)
 	dir := flags.String("fixture", "", "folder created by the fixture command")
 	addr := flags.String("addr", "127.0.0.1:0", "loopback address and port")
+	runtimes := flags.String("runtimes", "", "folder with the installed Codex and Claude adapters")
+	profiles := flags.String("profiles", "", "folder for the separate Codex and Claude sign-in profiles")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -66,13 +69,12 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	const notSetUp = "not set up until its sign-in and billing checks are built"
-	p := probe.New(probe.Options{Addr: ln.Addr().String(), Fixture: fixture, EvidenceDir: evidenceDir, Runners: []probe.Runner{
-		{Config: adapters.Config{Name: "scripted", Kind: adapters.Fake, SignInMethod: "fake-login",
-			Command: []string{self, fakeAgentArg, filepath.Join(*dir, "fake-agent")}}},
-		{Config: adapters.Config{Name: "codex", Kind: adapters.Real}, Blocked: notSetUp},
-		{Config: adapters.Config{Name: "claude", Kind: adapters.Real}, Blocked: notSetUp},
-	}})
+	runners := []probe.Runner{{Config: adapters.Config{Name: "scripted", Kind: adapters.Fake, SignInMethod: "fake-login",
+		Command: []string{self, fakeAgentArg, filepath.Join(*dir, "fake-agent")}}}}
+	runners = append(runners, realRunner("codex", adapters.Codex, *runtimes, *profiles),
+		realRunner("codex-commands", adapters.CodexCommands, *runtimes, *profiles),
+		realRunner("claude", adapters.Claude, *runtimes, *profiles))
+	p := probe.New(probe.Options{Addr: ln.Addr().String(), Fixture: fixture, EvidenceDir: evidenceDir, Runners: runners})
 	srv := &http.Server{Handler: p, ReadHeaderTimeout: 5 * time.Second}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
@@ -83,4 +85,23 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	p.Close()
 	return errors.Join(err, srv.Close())
+}
+
+// realRunner sets up a provider, or returns a blocked runner that says why not.
+func realRunner(name string, configure func(node, runtimes, profiles string) (adapters.Config, error), runtimes, profiles string) probe.Runner {
+	blocked := func(why string) probe.Runner {
+		return probe.Runner{Config: adapters.Config{Name: name, Kind: adapters.Real}, Blocked: why}
+	}
+	if !filepath.IsAbs(runtimes) || !filepath.IsAbs(profiles) {
+		return blocked("start the probe with absolute -runtimes and -profiles folders")
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		return blocked("Node.js is not installed")
+	}
+	cfg, err := configure(node, runtimes, profiles)
+	if err != nil {
+		return blocked(err.Error())
+	}
+	return probe.Runner{Config: cfg}
 }

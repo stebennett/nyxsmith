@@ -8,7 +8,7 @@ const banners = {
 };
 const labels = {
   prompt: 'You', message: 'Agent', tool: 'Tool', question: 'Question', approval: 'Permission', resolved: 'Answered',
-  gate: 'Test gate', command: 'Probe', diagnostic: 'Diagnostics', other: 'Update',
+  gate: 'Test gate', command: 'Probe', diagnostic: 'Diagnostics', billing: 'Subscription check', other: 'Update',
 };
 const cards = new Map();
 
@@ -58,9 +58,12 @@ async function loadRunners() {
     const status = r.blocked ? `blocked, ${r.blocked}` : r.state + (r.label ? `, ${r.label}` : '');
     label.append(radio, ` ${r.name} (${r.kind.toUpperCase()}): ${status}`);
     row.append(label);
-    if (!r.blocked && r.state !== 'authenticated') {
-      const button = element('button', `Sign in to ${r.name}`, { type: 'button' });
-      button.onclick = () => busy(button, async () => { if (await send('/signin', { runner: r.name })) await loadRunners(); });
+    if (!r.blocked) {
+      const signedIn = r.state === 'authenticated';
+      const button = element('button', signedIn ? `Sign out of ${r.name}` : `Sign in to ${r.name}`, { type: 'button' });
+      button.onclick = () => busy(button, async () => {
+        if (await send(signedIn ? '/signout' : '/signin', { runner: r.name })) await loadRunners();
+      });
       row.append(button);
     }
     return row;
@@ -83,6 +86,7 @@ function card(e) {
   const sources = e.kind === 'fake' ? ['SIMULATED', 'CONTROLLED_FAULT'] : ['REAL', 'CONTROLLED_FAULT'];
   find('[name="source"]').append(...sources.map((s) => element('option', s)));
   find('.cancel').onclick = (ev) => busy(ev.target, () => send(`${path}/cancel`));
+  find('.end').onclick = (ev) => busy(ev.target, () => send(`${path}/close`));
   find('.gate').onclick = (ev) => busy(ev.target, () => send(`${path}/gate`));
   const next = find('.next');
   next.onsubmit = (ev) => {
@@ -116,7 +120,7 @@ function showRequest(c, request) {
   };
   const parts = [element('p', request.text)];
   for (const f of request.fields ?? []) {
-    const label = element('label', f.name);
+    const label = element('label', f.title || f.name);
     const input = element(f.choices ? 'select' : 'input', '', { name: f.name, required: f.required });
     if (f.choices) input.append(element('option', 'Choose', { value: '' }), ...f.choices.map((v) => element('option', v)));
     label.append(input);
@@ -151,6 +155,7 @@ function showRun(e) {
   if (run.resets_at) details.push(`resets: ${run.resets_at}`);
   c.find('.state').textContent = details.join('; ');
   c.find('.cancel').disabled = !['running', 'waiting'].includes(run.state);
+  c.find('.end').disabled = run.state !== 'ready';
   const next = c.find('.next');
   next.hidden = !(run.state === 'ready' || run.can_resume);
   next.dataset.command = run.state === 'ready' ? 'prompt' : 'resume';

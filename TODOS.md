@@ -127,20 +127,24 @@ Needs: S-03 · Trace: test plan §3.3
 ### P0-01 Codex subscription execution
 Needs: F-01, F-02, F-03, F-04 · Trace: FR-03, FR-04, FR-13, FR-18, FR-19, AC-19, ADR-003
 
-- [ ] 01.1 First sign-in through the browser, then session reuse
-- [ ] 01.2 Subscription mode proven; dummy API key rejected; unknown mode blocks the run
-- [ ] 01.3 Read-only task and a second turn that keeps context
-- [ ] 01.4 Structured question answered in the browser, surviving a reconnect
-- [ ] 01.5 Cancel, resume or honest reconstruction, and re-authentication
+Evidence: [subscription runners report](spikes/reports/p0-01-p0-02-subscription-runners.md)
+
+- [x] 01.1 First sign-in through the browser, then session reuse
+- [x] 01.2 Subscription mode proven; dummy API key rejected; unknown mode blocks the run
+- [x] 01.3 Read-only task and a second turn that keeps context
+- [x] 01.4 Structured question answered in the browser, surviving a reconnect
+- [x] 01.5 Cancel, resume or honest reconstruction, and re-authentication
 
 ### P0-02 Claude subscription execution
 Needs: F-01, F-02, F-03, F-04 · Trace: FR-03, FR-04, FR-13, FR-18, FR-19, AC-19, ADR-003
 
-- [ ] 02.1 First sign-in through the browser, then session reuse
-- [ ] 02.2 Subscription mode and extra-usage setting proven; dummy API key rejected
-- [ ] 02.3 Read-only task and a second turn that keeps context
-- [ ] 02.4 Structured question answered in the browser, surviving a reconnect
-- [ ] 02.5 Cancel with no orphan process, resume or reconstruction, and re-authentication
+Evidence: [subscription runners report](spikes/reports/p0-01-p0-02-subscription-runners.md)
+
+- [x] 02.1 First sign-in through the browser, then session reuse
+- [x] 02.2 Subscription mode and extra-usage setting proven; dummy API key rejected
+- [x] 02.3 Read-only task and a second turn that keeps context
+- [x] 02.4 Structured question answered in the browser, surviving a reconnect
+- [x] 02.5 Cancel with no orphan process, resume or reconstruction, and re-authentication
 
 ### P0-05 GitHub connection and brokered Git
 Needs: F-01, F-02, F-03, F-04 · Trace: FR-01, FR-03, FR-08, FR-22, FR-27, AC-01, AC-12, AC-19, ADR-002, ADR-005
