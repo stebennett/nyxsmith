@@ -1,0 +1,33 @@
+# Hooks use the tools pinned in the dev container, so commit inside it.
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit]
+
+repos:
+  - repo: local
+    hooks:
+      - id: fmt
+        name: format
+        language: system
+        entry: just fmt
+        types: [go]
+        pass_filenames: false
+      - id: lint
+        name: lint
+        language: system
+        entry: just lint
+        always_run: true
+        pass_filenames: false
+      - id: secrets
+        name: scan staged changes for secrets
+        language: system
+        entry: gitleaks git --pre-commit --staged --redact --no-banner
+        always_run: true
+        pass_filenames: false
+      - id: commit-message
+        name: commit message format
+        language: system
+        # Git writes the subject of a merge commit, so it is not checked.
+        entry: >-
+          bash -c 'git rev-parse --quiet --verify MERGE_HEAD >/dev/null
+          || head -n 1 "$1" | scripts/check-commit-subjects.sh' --
+        stages: [commit-msg]

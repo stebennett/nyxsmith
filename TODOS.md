@@ -60,16 +60,16 @@ Needs: S-02 · Trace: standards §5.1
 ### S-03 Go scaffold and CI **[offline-ok]**
 Needs: S-02, S-04 · Trace: standards §4.2, §5.1, §6.3, §11
 
-- [ ] `go.mod` with pinned Go version; `cmd/harness` builds and reports its version
-- [ ] Package layout follows spec §3.3, creating each package only when a ticket needs it
-- [ ] `justfile` with the recipes in standards §6.3 (`migrate` follows in P1-02)
-- [ ] Pre-commit hooks for format, lint, secrets and commit messages, installed by `just setup`
-- [ ] CI calls `just check`, `just build` and `just scan` on every PR, with actions pinned to a full commit SHA and least-privilege permissions
-- [ ] CI checks the Conventional Commits format
-- [ ] Make the CI checks required on `main`, with branches up to date before merging
-- [ ] Renovate covers every ecosystem in the repo, with automerge off
-- [ ] CI has a macOS build job
-- [ ] No CI job needs provider credentials, a subscription or a real repo
+- [x] `go.mod` with pinned Go version; `cmd/harness` builds and reports its version
+- [x] Package layout follows spec §3.3, creating each package only when a ticket needs it
+- [x] `justfile` with the recipes in standards §6.3 (`migrate` follows in P1-02)
+- [x] Pre-commit hooks for format, lint, secrets and commit messages, installed by `just setup`
+- [x] CI calls `just check`, `just build` and `just scan` on every PR, with actions pinned to a full commit SHA and least-privilege permissions
+- [x] CI checks the Conventional Commits format
+- [x] Make the CI checks required on `main`, with branches up to date before merging
+- [x] Renovate covers every ecosystem in the repo, with automerge off
+- [x] CI has a macOS build job
+- [x] No CI job needs provider credentials, a subscription or a real repo
 
 ---
 

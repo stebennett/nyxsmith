@@ -159,12 +159,12 @@ Prioritise coverage of **risk and branches in guards**, not a superficial global
 | `default` | Runs `just --list` |
 | `setup` | Installs pinned tools, project dependencies and the pre-commit hooks |
 | `fmt` | Formats code in place |
-| `lint` | Checks without modifying files: `gofmt -l .` (fails if any file is listed), `go vet ./...`, `git diff --check` |
+| `lint` | Checks without modifying files: `gofmt -l .` (fails if any file is listed), `go vet ./...`, `git diff --check HEAD`, `shellcheck` on `scripts/`, `actionlint` |
 | `test` | `go test ./...` |
 | `race` | `go test -race ./...` |
 | `check` | Runs `lint`, `test`, then `race` |
 | `scan` | Runs the secret scan and the dependency vulnerability scan |
-| `build` | `go build ./cmd/harness` |
+| `build` | `go build -o bin/harness ./cmd/harness` |
 | `run` | Runs the harness locally |
 | `migrate` | Applies pending database migrations, once the project database exists |
 | `clean` | Removes build output and caches |
