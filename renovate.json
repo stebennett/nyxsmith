@@ -1,0 +1,46 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    ":enablePreCommit",
+    ":semanticCommits",
+    ":automergeDisabled"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Go tools installed in the dev container",
+      "managerFilePatterns": ["/^\\.devcontainer/Dockerfile$/"],
+      "matchStrings": ["go install (?<depName>\\S+?)(?:/cmd/\\S+)?@(?<currentValue>v\\S+)"],
+      "datasourceTemplate": "go"
+    },
+    {
+      "customType": "regex",
+      "description": "Python tools installed in the dev container and CI",
+      "managerFilePatterns": ["/^\\.devcontainer/Dockerfile$/", "/^\\.github/workflows/.+\\.yml$/"],
+      "matchStrings": ["(?<depName>[a-z][a-z0-9-]*)==(?<currentValue>[0-9][0-9.]*)"],
+      "datasourceTemplate": "pypi"
+    },
+    {
+      "customType": "regex",
+      "description": "npm tools run with npx in CI",
+      "managerFilePatterns": ["/^\\.github/workflows/.+\\.yml$/"],
+      "matchStrings": ["npx --yes (?<depName>@?[^@\\s]+)@(?<currentValue>[0-9][0-9.]*)"],
+      "datasourceTemplate": "npm"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Renovate leaves the go directive alone unless told to bump it",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["golang"],
+      "rangeStrategy": "bump"
+    },
+    {
+      "description": "go.mod and the dev container must use the same Go version",
+      "matchDepNames": ["go", "golang"],
+      "groupName": "Go toolchain"
+    }
+  ]
+}
