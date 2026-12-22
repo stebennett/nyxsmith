@@ -66,7 +66,7 @@ Needs: S-02, S-04 · Trace: standards §4.2, §5.1, §6.3, §11
 - [x] Pre-commit hooks for format, lint, secrets and commit messages, installed by `just setup`
 - [x] CI calls `just check`, `just build` and `just scan` on every PR, with actions pinned to a full commit SHA and least-privilege permissions
 - [x] CI checks the Conventional Commits format
-- [ ] Make the CI checks required on `main`, with branches up to date before merging
+- [x] Make the CI checks required on `main`, with branches up to date before merging
 - [x] Renovate covers every ecosystem in the repo, with automerge off
 - [x] CI has a macOS build job
 - [x] No CI job needs provider credentials, a subscription or a real repo
