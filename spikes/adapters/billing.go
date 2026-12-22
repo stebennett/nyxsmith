@@ -27,10 +27,16 @@ const (
 	billingTimeout = 20 * time.Second
 	statusPatience = 8 * time.Second
 	statusRetry    = 250 * time.Millisecond
+
+	billingAttempts = 3
+	billingRetry    = time.Second
 )
 
 // ErrBilling means that subscription use without extra charges is not proven.
 var ErrBilling = errors.New("subscription not confirmed")
+
+// errUnreported marks a failed check that a later report may settle.
+var errUnreported = fmt.Errorf("%w: a report is missing", ErrBilling)
 
 type account struct {
 	Label  string
@@ -113,10 +119,10 @@ func (p Policy) check(auth authReport, quota quotaReport) (string, error) {
 		}
 	}
 	if !off {
-		return fail("the agent does not say whether %s could be charged", extra.name)
+		return "", fmt.Errorf("%w: the agent does not say whether %s could be charged", errUnreported, extra.name)
 	}
 	if len(summary) == 1 {
-		return fail("the agent does not report plan usage")
+		return "", fmt.Errorf("%w: the agent does not report plan usage", errUnreported)
 	}
 	return strings.Join(append(summary, extra.name+" off"), "; "), nil
 }
@@ -142,10 +148,26 @@ func (c *Client) authReport(ctx context.Context) (authReport, error) {
 }
 
 // CheckBilling asks the agent which account pays and how much is used. It needs
-// an open session, because Claude reports usage only through one.
+// an open session, because Claude reports usage only through one. It asks again
+// if a report is missing: an agent may need a moment, or may only now notice
+// that it was signed out.
 func (c *Client) CheckBilling(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, billingTimeout)
 	defer cancel()
+	for attempt := 1; ; attempt++ {
+		summary, err := c.checkBillingOnce(ctx)
+		if !errors.Is(err, errUnreported) || attempt == billingAttempts {
+			return summary, err
+		}
+		select {
+		case <-time.After(billingRetry):
+		case <-ctx.Done():
+			return "", err
+		}
+	}
+}
+
+func (c *Client) checkBillingOnce(ctx context.Context) (string, error) {
 	auth, err := c.authReport(ctx)
 	if err != nil {
 		return "", fmt.Errorf("%w: account report: %w", ErrBilling, err)
@@ -153,7 +175,7 @@ func (c *Client) CheckBilling(ctx context.Context) (string, error) {
 	var quota quotaReport
 	if auth.State == "authenticated" {
 		if err := c.conn.call(ctx, "quota/status", object{}, &quota); err != nil {
-			return "", fmt.Errorf("%w: usage report: %w", ErrBilling, err)
+			return "", fmt.Errorf("%w: usage report: %w", errUnreported, err)
 		}
 	}
 	return c.cfg.Policy.check(auth, quota)

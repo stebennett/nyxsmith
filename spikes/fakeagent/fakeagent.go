@@ -63,7 +63,7 @@ type agent struct {
 	stateDir string
 	stderr   io.Writer
 
-	statusCalls int // used only while reading input
+	statusCalls, quotaCalls int // used only while reading input
 
 	writeMu sync.Mutex
 	out     io.Writer
@@ -168,6 +168,10 @@ func (a *agent) handle(id json.RawMessage, method string, params json.RawMessage
 			a.reply(id, object{"state": "unknown"})
 			return
 		}
+		if _, stale := a.report("stale-status"); stale && a.quotaCalls > 0 {
+			a.reply(id, object{"state": "unauthenticated"}) // noticed late, as the real adapters do
+			return
+		}
 		if report, ok := a.report("status.json"); ok {
 			a.reply(id, report)
 		} else if a.signedIn() {
@@ -184,6 +188,11 @@ func (a *agent) handle(id json.RawMessage, method string, params json.RawMessage
 			a.reply(id, object{})
 		}
 	case "quota/status":
+		a.quotaCalls++
+		if _, late := a.report("late-quota"); late && a.quotaCalls == 1 {
+			a.reply(id, object{"pools": []object{}})
+			return
+		}
 		if report, ok := a.report("quota.json"); ok {
 			a.reply(id, report)
 		} else {

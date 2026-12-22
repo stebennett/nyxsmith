@@ -328,3 +328,21 @@ func TestSessionsLeaveOutRepositorySettings(t *testing.T) {
 		}
 	}
 }
+
+// Both adapters can miss one usage report, and notice a sign-out only after it.
+func TestMissingReportsAreAskedForAgain(t *testing.T) {
+	t.Parallel()
+	for file, want := range map[string]error{"late-quota": nil, "stale-status": ErrAuthRequired} {
+		quota := claudeQuota("12", extraOff)
+		if want != nil {
+			quota = noQuota
+		}
+		c, _, state := billed(t, ClaudeSubscription, claudePlan, quota)
+		if err := os.WriteFile(filepath.Join(state, file), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Prompt(t.Context(), "x"); !errors.Is(err, want) {
+			t.Errorf("%s: Prompt = %v, want %v", file, err, want)
+		}
+	}
+}
