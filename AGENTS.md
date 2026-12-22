@@ -43,6 +43,7 @@ If blocked, be specific: requirement or invariant affected, attempted checks, ev
 
 ## 4. Coding conventions
 
+- **Work in the dev container.** Run every build, test, lint, scan and commit inside it (`devcontainer exec --workspace-folder . <command>`; see the [README](README.md#development)). Do not install or use project toolchains on the host. The exceptions are in engineering standards section 5.1. If the container is unavailable, report it as a blocker instead of falling back to the host.
 - **Go first.** Use the standard library by default; prefer simple explicit packages under `internal/`, narrow interfaces at side-effect boundaries, concrete domain types, contextual errors and bounded contexts. Pure-Go SQLite driver and other approved dependencies only after justified, pinned decisions.
 - **HTML/CSS/plain JS.** Server templates and embedded static files, semantic forms/buttons, SSE for ordered updates and HTTP commands for mutations. No React, bundler or separate frontend runtime unless an approved ADR changes this. A narrowly scoped official-provider sidecar is allowed only when Phase 0 proves it necessary.
 - Workflow guard checks belong in the domain/command service, not UI, model text or raw SQL routes. Dispatch only with valid leases/generation. No network/model call inside a SQLite transaction.

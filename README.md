@@ -6,6 +6,23 @@ It takes GitHub issues through refinement, planning, implementation, review and 
 
 **Status:** planning. There is no working software yet. A technical feasibility phase comes before any production code.
 
+## Development
+
+All development happens in the dev container, which holds the pinned Go toolchain and project tools. You need Docker and either VS Code with the Dev Containers extension or the [`devcontainer` CLI](https://github.com/devcontainers/cli).
+
+In VS Code, run **Dev Containers: Reopen in Container**. From a terminal:
+
+```sh
+devcontainer up --workspace-folder .
+devcontainer exec --workspace-folder . bash
+```
+
+After changing anything in `.devcontainer/`, add `--remove-existing-container` to the `up` command to rebuild.
+
+Commit inside the container, so the Git hooks find their tools. If Git there has no identity, set one for this repository with `git config --local user.name` and `git config --local user.email`. Push and open pull requests from the host, because the container holds no credentials.
+
+The container is Linux and the product targets macOS, so native macOS checks and live provider tests run on the host. See [engineering standards §5.1](docs/engineering-standards.md#51-toolchain-and-dependencies).
+
 ## Documents
 
 - [Product requirements](docs/agent-orchestrator-prd.md)

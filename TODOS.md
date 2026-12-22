@@ -5,7 +5,7 @@ This is the backlog for building the harness itself. It is derived from:
 - PRD v1.0 (FR-01 to FR-30, AC-01 to AC-20)
 - Technical specification v1.0 (ADR-001 to ADR-009), cited below as "spec"
 - Technical feasibility test plan v1.0 (P0-01 to P0-09)
-- Project engineering standards v1.1
+- Project engineering standards v1.2
 - `AGENTS.md`
 
 The spec is a proposed baseline: its integration choices stay conditional until Phase 0 confirms them.
@@ -49,8 +49,16 @@ Needs: S-01 · Trace: standards §4.2, §12
 - [x] ADR-001 to ADR-009 copied from spec §14 into separate files, keeping their IDs and current statuses
 - [x] [driver] Approve the first commit, the GitHub remote and the protection rules for `main`
 
+### S-04 Dev container **[offline-ok]**
+Needs: S-02 · Trace: standards §5.1
+
+- [x] `.devcontainer/` pins the base image by digest and every directly installed Go and Python tool by version
+- [x] Runs as a non-root user with no added capabilities and no credentials
+- [x] Tests, race tests, scans, commit hooks and a macOS cross-build run inside it
+- [x] `AGENTS.md`, the engineering standards and the README make it the place for all development
+
 ### S-03 Go scaffold and CI **[offline-ok]**
-Needs: S-02 · Trace: standards §4.2, §5.1, §6.3, §11
+Needs: S-02, S-04 · Trace: standards §4.2, §5.1, §6.3, §11
 
 - [ ] `go.mod` with pinned Go version; `cmd/harness` builds and reports its version
 - [ ] Package layout follows spec §3.3, creating each package only when a ticket needs it
