@@ -4,7 +4,7 @@ A local agent orchestrator for software development on macOS, built for a single
 
 It takes GitHub issues through refinement, planning, implementation, review and release, using Codex and Claude through your own subscriptions. You approve the requirements before work starts and the reviewed changes before anything merges.
 
-**Status:** planning. There is no working software yet. A technical feasibility phase comes before any production code.
+**Status:** planning. The `harness` command only reports its version so far. A technical feasibility phase comes before any production code.
 
 ## Development
 
@@ -16,6 +16,17 @@ In VS Code, run **Dev Containers: Reopen in Container**. From a terminal:
 devcontainer up --workspace-folder .
 devcontainer exec --workspace-folder . bash
 ```
+
+Then, inside the container:
+
+```sh
+just setup   # install dependencies and the Git hooks, once per clone
+just check   # lint, test and race-test
+just build   # build bin/harness
+just scan    # scan for secrets and known vulnerabilities
+```
+
+Run `just` to list every recipe. CI runs the same recipes on each pull request, plus a native macOS build and a [Conventional Commits](https://www.conventionalcommits.org/) check of the commits and the pull request title.
 
 After changing anything in `.devcontainer/`, add `--remove-existing-container` to the `up` command to rebuild.
 
