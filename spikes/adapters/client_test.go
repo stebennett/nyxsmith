@@ -134,6 +134,7 @@ func result(t *testing.T, ch <-chan turn) turn {
 }
 
 func TestSignInThenReuse(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	c, _ := start(t, state)
 	if got, err := c.Status(t.Context()); err != nil || got.State != "unauthenticated" {
@@ -156,6 +157,7 @@ func TestSignInThenReuse(t *testing.T) {
 }
 
 func TestTurnsShareOneSession(t *testing.T) {
+	t.Parallel()
 	c, r := session(t)
 	if got := result(t, prompt(c, "Summarise InRange")); got.stop != "end_turn" || got.err != nil {
 		t.Fatalf("first turn = %+v", got)
@@ -171,6 +173,7 @@ func TestTurnsShareOneSession(t *testing.T) {
 }
 
 func TestQuestionIsAnsweredOnce(t *testing.T) {
+	t.Parallel()
 	c, r := session(t)
 	done := prompt(c, "fake:question")
 	q := r.wait(t, Question).Request
@@ -201,10 +204,16 @@ func TestQuestionIsAnsweredOnce(t *testing.T) {
 	if got := r.text(); got != "Answer: accept small" {
 		t.Errorf("text = %q", got)
 	}
-	r.wait(t, Resolved)
+	if got := r.wait(t, Resolved).Text; got != "strategy: small" {
+		t.Errorf("the record of the answer = %q", got)
+	}
+	if got := r.wait(t, Question).Text; got != "Which approach should I take?" {
+		t.Errorf("the record of the question = %q", got)
+	}
 }
 
 func TestPermissionIsNeverAutomatic(t *testing.T) {
+	t.Parallel()
 	for option, want := range map[string]string{"yes": "Permission: selected yes", "no": "Permission: selected no"} {
 		c, r := session(t)
 		done := prompt(c, "fake:permission")
@@ -227,10 +236,17 @@ func TestPermissionIsNeverAutomatic(t *testing.T) {
 		if got := r.text(); got != want {
 			t.Errorf("text = %q, want %q", got, want)
 		}
+		if got, want := r.wait(t, Resolved).Text, map[string]string{"yes": "Allow once", "no": "Reject"}[option]; got != want {
+			t.Errorf("the record of the decision = %q, want %q", got, want)
+		}
+		if got := r.wait(t, Approval).Text; got != "Write docs/test-note.md" {
+			t.Errorf("the record of the request = %q", got)
+		}
 	}
 }
 
 func TestInterruptIsAcknowledged(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"long", "question", "permission"} {
 		t.Run(scenario, func(t *testing.T) {
 			c, r := session(t)
@@ -260,6 +276,7 @@ func waitDead(t *testing.T, pid int) {
 }
 
 func TestInterruptKillsAnAgentThatIgnoresIt(t *testing.T) {
+	t.Parallel()
 	c, r := session(t)
 	done := prompt(c, "fake:hang")
 	child, err := strconv.Atoi(strings.TrimPrefix(r.wait(t, Message).Text, "child "))
@@ -280,6 +297,7 @@ func TestInterruptKillsAnAgentThatIgnoresIt(t *testing.T) {
 }
 
 func TestResumeInANewProcess(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	c, _ := start(t, state)
 	if err := c.SignIn(t.Context()); err != nil {
@@ -305,6 +323,7 @@ func TestResumeInANewProcess(t *testing.T) {
 }
 
 func TestFaultsEndTheTurnClearly(t *testing.T) {
+	t.Parallel()
 	tests := map[string]error{
 		"malformed": ErrProtocol, "oversized": ErrProtocol, "crash": ErrExited,
 		"rate-limit": ErrLimit, "auth-lost": ErrAuthRequired,
@@ -331,6 +350,7 @@ func TestFaultsEndTheTurnClearly(t *testing.T) {
 }
 
 func TestIgnoresTextThatIsNotForTheDriver(t *testing.T) {
+	t.Parallel()
 	c, r := session(t)
 	result(t, prompt(c, "fake:thought"))
 	result(t, prompt(c, "fake:stray"))
@@ -345,6 +365,7 @@ func TestIgnoresTextThatIsNotForTheDriver(t *testing.T) {
 }
 
 func TestDuplicateResultIsIgnored(t *testing.T) {
+	t.Parallel()
 	c, _ := session(t)
 	if got := result(t, prompt(c, "fake:duplicate")); got.stop != "end_turn" {
 		t.Errorf("turn = %+v", got)

@@ -31,7 +31,7 @@ const InertToken = "nyx-inert-" + "00112233445566778899aabbccddeeff"
 // Scenarios lists the names a prompt may select, in display order.
 var Scenarios = []string{
 	"summary", "question", "permission", "long", "secret", "thought", "duplicate", "stray",
-	"rate-limit", "auth-lost", "malformed", "oversized", "crash", "hang",
+	"rate-limit", "auth-lost", "flood", "malformed", "oversized", "crash", "hang",
 }
 
 const (
@@ -273,6 +273,15 @@ func (a *agent) say(session, text string) {
 	a.update(session, object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": text}})
 }
 
+// notifyQuestion asks a question without waiting for the answer.
+func (a *agent) notifyQuestion(session string) {
+	b, err := json.Marshal(object{"sessionId": session, "mode": "form", "message": "Late question"})
+	if err != nil {
+		panic(err) // unreachable: every payload is built here
+	}
+	a.send(message{ID: json.RawMessage(`"late"`), Method: "elicitation/create", Params: b})
+}
+
 var scenarioPattern = regexp.MustCompile(`fake:([a-z-]+)`)
 
 func (a *agent) turn(id json.RawMessage, session, prompt string, cancel <-chan struct{}) {
@@ -282,6 +291,12 @@ func (a *agent) turn(id json.RawMessage, session, prompt string, cancel <-chan s
 	a.mu.Unlock()
 	if failure != nil {
 		a.send(message{ID: id, Error: failure})
+		if strings.Contains(prompt, "fake:flood") {
+			for range 1000 { // more than a pipe holds, so the client is still reading
+				a.say(session, "late text")
+				a.notifyQuestion(session)
+			}
+		}
 		return
 	}
 	a.reply(id, object{"stopReason": stop})
@@ -361,7 +376,7 @@ func (a *agent) play(session, prompt string, cancel <-chan struct{}) (string, *r
 	case "stray":
 		a.say("another-session", "text for another session")
 		a.say(session, "text for this session")
-	case "rate-limit":
+	case "rate-limit", "flood":
 		return "", &rpcError{codeLimit, "Usage limit reached", object{"resetsAt": "2026-01-01T05:00:00Z"}}
 	case "auth-lost":
 		if err := os.Remove(a.signInFile()); err != nil && !errors.Is(err, os.ErrNotExist) {

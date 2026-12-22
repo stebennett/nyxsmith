@@ -363,7 +363,7 @@ func (c *Client) Answer(requestID string, a Answer) error {
 	if err := c.conn.send(message{ID: r.id, Result: b}); err != nil {
 		return err
 	}
-	c.sink(Event{Kind: Resolved, Text: a.Action, Request: &Request{ID: requestID}})
+	c.sink(Event{Kind: Resolved, Text: r.describe(a), Request: &Request{ID: requestID}})
 	return nil
 }
 
@@ -400,6 +400,25 @@ func (r pendingRequest) result(a Answer) (any, error) {
 		return nil, errors.New("the answer has a field that was not asked for")
 	}
 	return object{"action": "accept", "content": a.Content}, nil
+}
+
+// describe records what the driver chose, in the words they saw.
+func (r pendingRequest) describe(a Answer) string {
+	if a.Action != "accept" {
+		return a.Action
+	}
+	for _, o := range r.Options {
+		if o.ID == a.Option {
+			return o.Name
+		}
+	}
+	var chosen []string
+	for _, f := range r.Fields {
+		if value, ok := a.Content[f.Name]; ok {
+			chosen = append(chosen, f.Name+": "+value)
+		}
+	}
+	return strings.Join(chosen, ", ")
 }
 
 func (c *Client) receive(m message) {
@@ -488,5 +507,5 @@ func (c *Client) request(m message) {
 	r.ID = "request-" + strconv.Itoa(c.nextReq)
 	c.requests[r.ID] = r
 	c.mu.Unlock()
-	c.sink(Event{Kind: kind, Request: &r.Request})
+	c.sink(Event{Kind: kind, Text: r.Text, Request: &r.Request})
 }

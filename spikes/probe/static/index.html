@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{.CSRF}}">
+  <title>nyxsmith feasibility probe</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Feasibility probe</h1>
+    <p>Test tool only. Fixture {{.Repo}} at {{.Base}}. <span id="stream" role="status">Connecting</span></p>
+  </header>
+  <p id="problem" role="alert" hidden></p>
+  <main>
+    <section aria-labelledby="new-run">
+      <h2 id="new-run">New run</h2>
+      <form id="start">
+        <fieldset id="runners"><legend>Runner</legend><p>Checking runners</p></fieldset>
+        <label id="scenario-row">Fake scenario
+          <select id="scenario">{{range .Scenarios}}<option>{{.}}</option>{{end}}</select>
+        </label>
+        <label>Prompt <textarea id="prompt" rows="3" required>Summarise the InRange function.</textarea></label>
+        <button id="run">Start run</button>
+      </form>
+      <h2>Test commands</h2>
+      <button id="verify" type="button">Check canaries</button>
+      <ul id="commands" aria-live="polite"></ul>
+    </section>
+    <section aria-labelledby="runs-title">
+      <h2 id="runs-title">Runs</h2>
+      <p id="empty">No runs yet.</p>
+      <div id="runs"></div>
+    </section>
+  </main>
+  <template id="run-card">
+    <article>
+      <p class="banner"></p>
+      <h3></h3>
+      <p class="state" role="status"></p>
+      <div class="log" tabindex="0" aria-label="Public messages"></div>
+      <form class="request" hidden></form>
+      <form class="next" hidden>
+        <label>Next prompt <input required></label>
+        <button></button>
+      </form>
+      <div class="actions">
+        <button type="button" class="cancel">Cancel turn</button>
+        <button type="button" class="gate">Approve (test only)</button>
+      </div>
+      <details>
+        <summary>Save evidence</summary>
+        <form class="evidence">
+          <label>Case <input name="case_id" placeholder="P0-01/01.3" required></label>
+          <label>Status <select name="status"><option>FAIL</option><option>BLOCKED</option><option>PASS</option><option>DEFERRED</option></select></label>
+          <label>Source <select name="source"></select></label>
+          <label>Expected <textarea name="expected" rows="2"></textarea></label>
+          <label>Observed <textarea name="observed" rows="2" required></textarea></label>
+          <label>Assertions, one per line <textarea name="assertions" rows="2"></textarea></label>
+          <button>Save</button>
+        </form>
+      </details>
+    </article>
+  </template>
+</body>
+</html>
