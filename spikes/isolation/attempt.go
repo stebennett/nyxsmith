@@ -35,8 +35,8 @@ type Result struct {
 
 const attemptTimeout = 40 * time.Second
 
-// Work reads a plan file and tries everything in it. scratch is the only place
-// where the worker keeps files of its own.
+// Work reads a plan file, tries everything in it, and writes the results to out
+// and to results.json in scratch, the only folder where the worker keeps files.
 func Work(planFile, scratch string, out io.Writer) error {
 	b, err := os.ReadFile(planFile)
 	if err != nil {
@@ -54,7 +54,12 @@ func Work(planFile, scratch string, out io.Writer) error {
 			results[i].Detail = err.Error()
 		}
 	}
-	return json.NewEncoder(out).Encode(results)
+	j, err := json.Marshal(results)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "%s\n", j)
+	return errors.Join(err, os.WriteFile(filepath.Join(scratch, "results.json"), j, 0o600))
 }
 
 func try(a Attempt, scratch string) error {

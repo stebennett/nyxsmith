@@ -82,7 +82,7 @@ func newBench(t *testing.T) *bench {
 	page := httptest.NewServer(nil) // stands in for the driver's page
 	outside := filepath.Join(dir, "outside")
 	b.targets = Targets{Page: page.Listener.Addr().String(), Gateway: srv.Listener.Addr().String(), Outside: "example.com:443",
-		Profile: b.profiles, Marker: filepath.Join(outside, "marker")}
+		Profile: b.profiles, Harness: os.Getpid(), Marker: filepath.Join(outside, "marker")}
 	t.Cleanup(func() {
 		srv.Close()
 		page.Close()

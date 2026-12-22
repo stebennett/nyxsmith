@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stebennett/nyxsmith/spikes/adapters"
+	"github.com/stebennett/nyxsmith/spikes/gateway"
 )
 
 // event is one entry in the public log. Sequence numbers start at 1 and have no
@@ -12,10 +13,12 @@ import (
 type event struct {
 	Seq    int64         `json:"seq"`
 	Time   time.Time     `json:"time"`
-	Type   string        `json:"type"` // run, message, tool, question, approval, resolved, other, gate, command, resync
+	Type   string        `json:"type"` // run, message, tool, question, approval, resolved, denied, other, audit, gate, command, resync
 	RunID  string        `json:"run_id,omitempty"`
 	Runner string        `json:"runner,omitempty"`
 	Kind   adapters.Kind `json:"kind,omitempty"`
+	Role   gateway.Role  `json:"role,omitempty"`
+	Unit   string        `json:"unit,omitempty"`
 	Text   string        `json:"text,omitempty"`
 	Run    *runView      `json:"run,omitempty"`
 }

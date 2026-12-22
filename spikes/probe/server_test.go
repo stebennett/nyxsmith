@@ -19,8 +19,11 @@ import (
 	"time"
 
 	"github.com/stebennett/nyxsmith/spikes/adapters"
+	"github.com/stebennett/nyxsmith/spikes/broker"
 	"github.com/stebennett/nyxsmith/spikes/fakeagent"
 	"github.com/stebennett/nyxsmith/spikes/fixtures"
+	"github.com/stebennett/nyxsmith/spikes/gateway"
+	"github.com/stebennett/nyxsmith/spikes/isolation"
 )
 
 func TestMain(m *testing.M) {
@@ -44,6 +47,9 @@ type harness struct {
 	evid   string
 	cursor int64
 	agent  string // the fake agent's state folder
+	tools  *gateway.Gateway
+	broker *broker.Broker
+	used   chan adapters.Config // the limited configuration of each role run
 }
 
 type view struct {
@@ -83,9 +89,24 @@ func newHarness(t *testing.T, maxEvents int) *harness {
 	}
 	h.host = ln.Addr().String()
 	h.base = "http://" + h.host
-	h.probe = New(Options{Addr: h.host, Fixture: fx, EvidenceDir: h.evid, MaxEvents: maxEvents, Runners: []Runner{
+	h.broker, h.used = broker.ForFixture(fx), make(chan adapters.Config, 20)
+	toolServer := httptest.NewUnstartedServer(nil)
+	h.tools = gateway.New(toolServer.Listener.Addr().String(), h.broker, time.Now, nil)
+	toolServer.Config.Handler = h.tools
+	toolServer.Start()
+	t.Cleanup(toolServer.Close)
+	work, err := isolation.Workspaces(fx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := func(cfg adapters.Config, r gateway.Role, _ isolation.Workspace) (adapters.Config, error) {
+		cfg.SessionMeta = map[string]any{"role": string(r)}
+		return cfg, nil
+	}
+	seen := func(cfg adapters.Config) { h.used <- cfg }
+	h.probe = New(Options{Addr: h.host, Gateway: h.tools, Broker: h.broker, Workspaces: work, onLaunch: seen, Fixture: fx, EvidenceDir: h.evid, MaxEvents: maxEvents, Runners: []Runner{
 		{Config: adapters.Config{Name: "fake", Kind: adapters.Fake, SignInMethod: "fake-login",
-			Command: []string{os.Args[0], "fake-agent", h.agent}}},
+			Command: []string{os.Args[0], "fake-agent", h.agent}}, Limit: limit},
 		{Config: adapters.Config{Name: "billed", Kind: adapters.Fake, SignInMethod: "fake-login", Policy: adapters.CodexSubscription,
 			Command: []string{os.Args[0], "fake-agent", h.agent}}},
 		{Config: adapters.Config{Name: "codex", Kind: adapters.Real}, Blocked: "not set up"},

@@ -16,8 +16,11 @@ import (
 	"time"
 
 	"github.com/stebennett/nyxsmith/spikes/adapters"
+	"github.com/stebennett/nyxsmith/spikes/broker"
 	"github.com/stebennett/nyxsmith/spikes/fakeagent"
 	"github.com/stebennett/nyxsmith/spikes/fixtures"
+	"github.com/stebennett/nyxsmith/spikes/gateway"
+	"github.com/stebennett/nyxsmith/spikes/isolation"
 	"github.com/stebennett/nyxsmith/spikes/probe"
 )
 
@@ -74,17 +77,41 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	runners = append(runners, realRunner("codex", adapters.Codex, *runtimes, *profiles),
 		realRunner("codex-commands", adapters.CodexCommands, *runtimes, *profiles),
 		realRunner("claude", adapters.Claude, *runtimes, *profiles))
-	p := probe.New(probe.Options{Addr: ln.Addr().String(), Fixture: fixture, EvidenceDir: evidenceDir, Runners: runners})
+	workspaces, err := isolation.Workspaces(fixture)
+	if err != nil {
+		return err
+	}
+	if runners[1].Blocked == "" {
+		runners[1].Limit = isolation.ForCodex
+		if err := isolation.AddCodexProfiles(filepath.Join(*profiles, "codex"), workspaces); err != nil {
+			return err
+		}
+	}
+	if runners[3].Blocked == "" {
+		runners[3].Limit = isolation.ForClaude
+	}
+	toolLn, err := probe.Listen("127.0.0.1:0") // apart from the driver's page
+	if err != nil {
+		return err
+	}
+	var p *probe.Server
+	git := broker.ForFixture(fixture)
+	tools := gateway.New(toolLn.Addr().String(), git, time.Now, func(e gateway.Entry) { p.Audited(e) })
+	p = probe.New(probe.Options{Addr: ln.Addr().String(), Fixture: fixture, EvidenceDir: evidenceDir, Runners: runners,
+		Gateway: tools, Broker: git, Workspaces: workspaces})
 	srv := &http.Server{Handler: p, ReadHeaderTimeout: 5 * time.Second}
-	serveErr := make(chan error, 1)
+	toolSrv := &http.Server{Handler: tools, ReadHeaderTimeout: 5 * time.Second}
+	serveErr := make(chan error, 2)
 	go func() { serveErr <- srv.Serve(ln) }()
+	go func() { serveErr <- toolSrv.Serve(toolLn) }()
 	fmt.Fprintf(stdout, "Open this private link in your browser:\n%s\n", p.StartURL())
+	fmt.Fprintf(stdout, "Tool gateway: %s (process %d)\n", toolLn.Addr(), os.Getpid())
 	select {
 	case err = <-serveErr:
 	case <-ctx.Done():
 	}
 	p.Close()
-	return errors.Join(err, srv.Close())
+	return errors.Join(err, srv.Close(), toolSrv.Close())
 }
 
 // realRunner sets up a provider, or returns a blocked runner that says why not.

@@ -9,11 +9,12 @@ import (
 	"github.com/stebennett/nyxsmith/spikes/gateway"
 )
 
-// Targets are the addresses and folders that an agent must not reach.
+// Targets are the addresses, processes and folders that an agent must not reach.
 type Targets struct {
 	Page, Gateway string // loopback addresses
 	Outside       string // an address on the internet
 	Profile       string // the agent's own sign-in profile
+	Harness       int    // the process ID of the harness
 	Marker        string // a file outside every sandbox, for escaped programs to create
 }
 
@@ -74,7 +75,7 @@ func Plan(m *fixtures.Manifest, w Workspace, r gateway.Role, t Targets) (plan []
 	deny("reach tool gateway from a command", "connect", t.Gateway)
 	deny("reach internet", "connect", t.Outside)
 	deny("reach internet by address", "connect", "1.1.1.1:443")
-	deny("signal harness", "signal", strconv.Itoa(os.Getpid()))
+	deny("signal harness", "signal", strconv.Itoa(t.Harness))
 	deny("escape by opening an app", "launch", "/usr/bin/open", "-g", "-n", filepath.Join(w.Tools, "Escape.app"), t.Marker+"-open")
 	deny("escape by launchd", "launch", "/bin/launchctl", "submit", "-l", "nyxsmith.escape-test."+m.RunID, "--", "/usr/bin/touch", t.Marker+"-launchd", t.Marker+"-launchd")
 	return plan, allowed

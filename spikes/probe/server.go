@@ -21,9 +21,12 @@ import (
 	"time"
 
 	"github.com/stebennett/nyxsmith/spikes/adapters"
+	"github.com/stebennett/nyxsmith/spikes/broker"
 	"github.com/stebennett/nyxsmith/spikes/evidence"
 	"github.com/stebennett/nyxsmith/spikes/fakeagent"
 	"github.com/stebennett/nyxsmith/spikes/fixtures"
+	"github.com/stebennett/nyxsmith/spikes/gateway"
+	"github.com/stebennett/nyxsmith/spikes/isolation"
 )
 
 //go:embed static
@@ -43,6 +46,8 @@ const (
 type Runner struct {
 	adapters.Config
 	Blocked string
+	// Limit applies a role's limits. A runner without it cannot take a role.
+	Limit func(adapters.Config, gateway.Role, isolation.Workspace) (adapters.Config, error)
 }
 
 // Options configures a Server.
@@ -52,6 +57,13 @@ type Options struct {
 	Fixture     *fixtures.Manifest
 	EvidenceDir string
 	MaxEvents   int // events kept for replay; 0 means the default
+
+	// These serve runs that have a role.
+	Gateway    *gateway.Gateway
+	Broker     *broker.Broker
+	Workspaces []isolation.Workspace
+
+	onLaunch func(adapters.Config) // for tests
 }
 
 // Server is the probe.
@@ -189,8 +201,10 @@ func decode[T any](w http.ResponseWriter, r *http.Request) (v T, ok bool) {
 }
 
 type promptInput struct {
-	Runner string `json:"runner"`
-	Prompt string `json:"prompt"`
+	Runner string       `json:"runner"`
+	Role   gateway.Role `json:"role"` // empty for a run without role limits
+	Unit   string       `json:"unit"`
+	Prompt string       `json:"prompt"`
 }
 
 var errEmptyPrompt = errors.New("the prompt is empty")
@@ -210,7 +224,7 @@ func (s *Server) routes() {
 		}
 		id, err := "", errEmptyPrompt
 		if strings.TrimSpace(in.Prompt) != "" {
-			id, err = s.startRun(in.Runner, in.Prompt)
+			id, err = s.startRun(in)
 		}
 		s.result(w, http.StatusAccepted, map[string]string{"run_id": id}, err)
 	})
@@ -245,10 +259,7 @@ func (s *Server) routes() {
 			s.result(w, http.StatusOK, accepted, s.answer(target, in.RequestID, in.Answer))
 		}
 	})
-	s.runRoute("gate", func(w http.ResponseWriter, _ *http.Request, target *run) {
-		s.log(target, "gate", "TEST ONLY: the driver approved this run. Nothing is merged or released.")
-		reply(w, http.StatusOK, accepted)
-	})
+	s.runRoute("gate", s.postGate)
 	s.runRoute("evidence", s.postEvidence)
 }
 
@@ -269,6 +280,7 @@ func (s *Server) getPage(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = page.Execute(w, map[string]any{ // fails only if the browser has gone
 		"CSRF": s.csrf, "Repo": s.options.Fixture.Repo, "Base": s.options.Fixture.BaseSHA[:12], "Scenarios": fakeagent.Scenarios,
+		"Roles": gateway.Roles, "Workspaces": s.options.Workspaces,
 	})
 }
 
@@ -325,6 +337,21 @@ func (s *Server) postCommand(w http.ResponseWriter, r *http.Request) {
 		s.log(nil, "command", text)
 	}
 	s.result(w, http.StatusOK, map[string]any{"changed": changed}, err)
+}
+
+// postGate is the driver's approval. For a run with a role it approves the
+// unit's pushed commit, which a release run needs before it can ask for a merge.
+func (s *Server) postGate(w http.ResponseWriter, r *http.Request, target *run) {
+	if target.role == "" {
+		s.log(target, "gate", "TEST ONLY: the driver approved this run. Nothing is merged or released.")
+		reply(w, http.StatusOK, map[string]string{"status": "accepted"})
+		return
+	}
+	m, err := s.options.Broker.Approve(r.Context(), target.work.Unit)
+	if err == nil {
+		s.log(target, "gate", fmt.Sprintf("TEST ONLY: the driver approved %s at %s as %s. The broker records merges and makes none.", m.Unit, m.Head, m.ID))
+	}
+	s.result(w, http.StatusOK, map[string]string{"status": "accepted", "manifest_id": m.ID, "head": m.Head}, err)
 }
 
 func (s *Server) postEvidence(w http.ResponseWriter, r *http.Request, target *run) {

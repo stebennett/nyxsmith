@@ -1,14 +1,18 @@
 package probe
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/stebennett/nyxsmith/spikes/adapters"
+	"github.com/stebennett/nyxsmith/spikes/gateway"
+	"github.com/stebennett/nyxsmith/spikes/isolation"
 )
 
 const (
@@ -16,6 +20,7 @@ const (
 	agentTimeout = 5 * time.Minute // for sign-in, which waits for the driver
 	cancelGrace  = 3 * time.Second
 	maxActive    = 4
+	tokenLife    = 30 * time.Minute // for one agent process
 )
 
 // The states of a run.
@@ -47,6 +52,8 @@ type runView struct {
 type run struct {
 	id      string
 	runner  Runner
+	role    gateway.Role // empty for a run without role limits
+	work    isolation.Workspace
 	agent   string
 	session string
 	client  *adapters.Client // nil when no process is running
@@ -59,11 +66,29 @@ type conflict string
 func (c conflict) Error() string { return string(c) }
 
 func (s *Server) log(r *run, kind, text string) {
-	e := event{Type: kind, Text: s.redact.String(text)}
+	e := event{Type: kind}
 	if r != nil {
-		e.RunID, e.Runner, e.Kind = r.id, r.runner.Name, r.runner.Kind
+		e = r.event(kind)
 	}
+	e.Text = s.redact.String(text)
 	s.events.add(e)
+}
+
+// event returns a new event about a run.
+func (r *run) event(kind string) event {
+	return event{Type: kind, RunID: r.id, Runner: r.runner.Name, Kind: r.runner.Kind, Role: r.role, Unit: r.work.Unit}
+}
+
+// Audited shows a tool request on the page of the run that made it.
+func (s *Server) Audited(e gateway.Entry) {
+	s.mu.Lock()
+	r := s.runs[e.Run]
+	s.mu.Unlock()
+	text := cmp.Or(e.Tool, "connection") + " allowed"
+	if !e.Allowed {
+		text = cmp.Or(e.Tool, "connection") + " refused: " + e.Reason
+	}
+	s.log(r, "audit", text)
 }
 
 // setView changes a run and publishes the result. The caller holds s.mu.
@@ -71,7 +96,9 @@ func (s *Server) setView(r *run, change func(*runView)) {
 	change(&r.view)
 	r.view.CanResume = r.client == nil && r.session != "" && r.view.State != starting
 	v := r.view
-	s.events.add(event{Type: "run", RunID: r.id, Runner: r.runner.Name, Kind: r.runner.Kind, Run: &v})
+	e := r.event("run")
+	e.Run = &v
+	s.events.add(e)
 }
 
 // runner returns a runner that may be used, or explains why it may not.
@@ -88,26 +115,69 @@ func (s *Server) runner(name string) (Runner, error) {
 	return Runner{}, fmt.Errorf("unknown runner %q", name)
 }
 
-func (s *Server) startRun(name, prompt string) (string, error) {
-	runner, err := s.runner(name)
+func (s *Server) startRun(in promptInput) (string, error) {
+	runner, err := s.runner(in.Runner)
 	if err != nil {
 		return "", err
+	}
+	var work isolation.Workspace
+	if in.Role != "" {
+		if runner.Limit == nil {
+			return "", conflict(runner.Name + " has no role limits, so it cannot take a role")
+		}
+		i := slices.IndexFunc(s.options.Workspaces, func(w isolation.Workspace) bool { return w.Unit == in.Unit })
+		if i < 0 || !slices.Contains(gateway.Roles, in.Role) {
+			return "", fmt.Errorf("unknown role %q or unit %q", in.Role, in.Unit)
+		}
+		work = s.options.Workspaces[i]
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	active := 0
 	for _, r := range s.runs {
-		if r.client != nil || r.view.State == starting {
-			active++
+		if r.client == nil && r.view.State != starting {
+			continue
+		}
+		active++
+		if in.Role == gateway.Implementer && r.role == in.Role && r.work.Unit == in.Unit {
+			return "", conflict(in.Unit + " already has an implementer")
 		}
 	}
 	if active >= maxActive || s.closed {
 		return "", conflict("too many runs are open; end one first")
 	}
-	r := &run{id: "run-" + strconv.Itoa(len(s.runs)+1), runner: runner}
+	r := &run{id: "run-" + strconv.Itoa(len(s.runs)+1), runner: runner, role: in.Role, work: work}
 	s.runs[r.id] = r
-	s.launch(r, prompt)
+	s.launch(r, in.Prompt)
 	return r.id, nil
+}
+
+// configure returns the settings and folder for a run's next process. Each
+// process gets a token of its own.
+func (s *Server) configure(r *run) (adapters.Config, string, error) {
+	if r.role == "" {
+		return r.runner.Config, s.options.Fixture.Worktrees[0], nil
+	}
+	cfg, err := r.runner.Limit(r.runner.Config, r.role, r.work)
+	if err != nil {
+		return cfg, "", err
+	}
+	s.options.Gateway.Revoke(r.id)
+	cfg.Tools = []adapters.ToolServer{{Name: "harness", URL: s.options.Gateway.URL(), Token: s.options.Gateway.Issue(gateway.Grant{
+		Run: r.id, Card: "card-" + r.work.Unit, Unit: r.work.Unit, Role: r.role, Generation: 1, Expires: time.Now().Add(tokenLife)})}}
+	if s.options.onLaunch != nil {
+		s.options.onLaunch(cfg)
+	}
+	return cfg, r.work.Dir(r.role), nil
+}
+
+// drop forgets a run's process, which has ended or is about to, and its token.
+// The caller holds s.mu.
+func (s *Server) drop(r *run) {
+	r.client = nil
+	if r.role != "" {
+		s.options.Gateway.Revoke(r.id)
+	}
 }
 
 // launch starts an agent process for r and gives it a prompt. It resumes the
@@ -120,7 +190,12 @@ func (s *Server) launch(r *run, prompt string) {
 		defer s.work.Done()
 		ctx, cancel := context.WithTimeout(s.ctx, turnTimeout)
 		defer cancel()
-		client, err := adapters.Start(ctx, r.runner.Config, s.options.Fixture.Worktrees[0], func(e adapters.Event) { s.receive(r, e) })
+		cfg, dir, err := s.configure(r)
+		if err != nil {
+			s.finish(r, "", err)
+			return
+		}
+		client, err := adapters.Start(ctx, cfg, dir, func(e adapters.Event) { s.receive(r, e) })
 		if err != nil {
 			s.finish(r, "", err)
 			return
@@ -195,7 +270,7 @@ func (s *Server) cancel(r *run) error {
 		client.Close()
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		r.client = nil
+		s.drop(r)
 		s.setView(r, func(v *runView) { v.State, v.Cancelled = cancelled, how })
 	}()
 	return nil
@@ -209,7 +284,7 @@ func (s *Server) end(r *run) error {
 		return conflict("the run is " + r.view.State + ", so its session cannot be ended")
 	}
 	client := r.client
-	r.client = nil
+	s.drop(r)
 	s.setView(r, func(v *runView) { v.State = closed })
 	s.mu.Unlock()
 	client.Close() // may wait for updates, which need s.mu
@@ -243,7 +318,7 @@ func (s *Server) finish(r *run, stop string, err error) {
 		return // cancel reports the result
 	}
 	if err != nil {
-		r.client = nil
+		s.drop(r)
 	}
 	s.setView(r, func(v *runView) {
 		view.Turns = v.Turns
