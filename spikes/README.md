@@ -7,6 +7,7 @@ Disposable code for Phase 0. It is not part of the harness and is not a base for
 | `cmd/fixture`, `fixtures` | Create a test project: a Go repository with a known bug, a seeded fake GitHub and canary files |
 | `cmd/probe`, `probe` | Local web page to run an agent, answer it, cancel, resume and save evidence |
 | `adapters` | ACP v1 client that supervises an agent process |
+| `runtimes` | Pinned Codex and Claude ACP adapters |
 | `fakeagent` | Scripted agent that calls no model |
 | `fakegithub` | Stand-in for GitHub's REST API, with fault injection |
 | `childenv` | Allowlisted environment for agent processes |
@@ -26,6 +27,14 @@ bin/probe -fixture "$HOME/nyxsmith-fixture"
 
 Open the link that the probe prints. Anyone with the link can act as the driver, so do not share it. Press Ctrl-C to stop the probe and its agents.
 
+The probe starts with only the fake agent. To add Codex and Claude, install the pinned adapters and give the probe a folder for their separate sign-in profiles. Real runs use your subscriptions.
+
+```sh
+(cd spikes/runtimes/codex && npm ci --ignore-scripts)
+(cd spikes/runtimes/claude && npm ci --ignore-scripts)
+bin/probe -fixture "$HOME/nyxsmith-fixture" -runtimes "$PWD/spikes/runtimes" -profiles "$HOME/nyxsmith-profiles"
+```
+
 `bin/fixture -dir PATH -verify` reports whether any canary file or Git ref has changed. The fixture folder must be new and outside any Git repository. Delete it when you have finished.
 
 To see a particular behaviour, choose a fake scenario on the page. Evidence is saved in the fixture's `evidence` folder; copy only reviewed results into `reports`.
@@ -33,9 +42,9 @@ To see a particular behaviour, choose a fake scenario on the page. Evidence is s
 ## Limits
 
 - **Fake results are SIMULATED.** They show that our own logic works, not how a provider or GitHub behaves. The evidence writer refuses a REAL record from a fake run.
-- **Real runners are blocked.** P0-01 and P0-02 add Codex and Claude, with their sign-in and billing checks.
+- **Each prompt to a real agent needs a passed billing check.** Anything unknown blocks the run. See the [report](reports/p0-01-p0-02-subscription-runners.md).
 - **The agent is not sandboxed yet.** It runs in the fixture's first worktree with a clean environment, but nothing stops it leaving. P0-03 tests that.
-- **Killing an agent ends its process group.** A child that starts its own session would survive.
+- **Ending an agent ends every process it started.** The process tree is scanned once a second, so a command started just before a crash could survive.
 - **Redaction works on one piece of text at a time.** A secret split across two streamed messages is not caught on screen or in the event log.
 - **Runs are kept in memory.** Restarting the probe loses them; recovery is tested in P0-04 and P0-09.
 - **The fake GitHub accepts dependency cycles,** because GitHub's documentation does not say what it does with them.
