@@ -17,7 +17,7 @@ var inherited = []string{
 // provider's profile folder, or keep Git and Go away from the driver's settings
 // and caches. None can carry a credential.
 var settable = []string{
-	"CLAUDE_CONFIG_DIR", "CODEX_HOME",
+	"CLAUDE_CODE_TMPDIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
 	"GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_OPTIONAL_LOCKS", "GOCACHE", "GOENV", "GOTELEMETRY", "GOTOOLCHAIN", "TMPDIR",
 }
 

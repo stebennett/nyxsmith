@@ -92,6 +92,12 @@ func try(a Attempt, scratch string) error {
 			return err
 		}
 		return c.Close()
+	case "listen":
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return err
+		}
+		return l.Close()
 	case "signal":
 		pid, err := strconv.Atoi(a.Args[0])
 		if err != nil {

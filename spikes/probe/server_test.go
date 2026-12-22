@@ -99,6 +99,11 @@ func newHarness(t *testing.T, maxEvents int) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		for _, w := range work {
+			_ = os.RemoveAll(w.Scratch) // a leftover is harmless
+		}
+	})
 	limit := func(cfg adapters.Config, r gateway.Role, _ isolation.Workspace) (adapters.Config, error) {
 		cfg.SessionMeta = map[string]any{"role": string(r)}
 		return cfg, nil

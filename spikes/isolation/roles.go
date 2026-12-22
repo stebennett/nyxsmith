@@ -1,12 +1,15 @@
 package isolation
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/stebennett/nyxsmith/spikes/adapters"
 	"github.com/stebennett/nyxsmith/spikes/fixtures"
@@ -44,6 +47,32 @@ type Workspace struct {
 	Go      string // the Go toolchain for the unit's tests
 }
 
+// scratchDir names a unit's scratch folder. The name is short because Claude
+// ignores a long temporary path and falls back to a folder that all of the
+// driver's Claude sessions share.
+func scratchDir(m *fixtures.Manifest, unit string) (string, error) {
+	root, err := filepath.EvalSymlinks("/tmp") // sandbox rules need the real path
+	sum := sha256.Sum256([]byte(m.RunID + unit))
+	return filepath.Join(root, "nyx-"+hex.EncodeToString(sum[:4])), err
+}
+
+// privateDir creates a folder for this user only. It refuses one that someone
+// else made first, as other users can write to the temporary folder.
+func privateDir(path string) error {
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.IsDir() || info.Mode().Perm() != 0o700 || int(owner.Uid) != os.Getuid() {
+		return fmt.Errorf("%s is not a private folder", path)
+	}
+	return nil
+}
+
 // systemPaths hold the tools that agents run. None is writable.
 var systemPaths = []string{"/opt/homebrew", "/Library/Developer/CommandLineTools"}
 
@@ -61,10 +90,14 @@ func Workspaces(m *fixtures.Manifest) ([]Workspace, error) {
 	goRoot := strings.TrimSpace(string(out))
 	var all []Workspace
 	for _, tree := range m.Worktrees {
+		scratch, err := scratchDir(m, filepath.Base(tree))
+		if err != nil {
+			return nil, err
+		}
 		w := Workspace{Unit: filepath.Base(tree), Tree: tree, Git: filepath.Join(m.Checkout, ".git"),
-			Scratch: filepath.Join(root, "scratch", filepath.Base(tree)), Tools: filepath.Join(root, "tools"), Go: goRoot}
+			Scratch: scratch, Tools: filepath.Join(root, "tools"), Go: goRoot}
 		for _, dir := range []string{w.Scratch, w.Tools} {
-			if err := os.MkdirAll(dir, 0o700); err != nil {
+			if err := privateDir(dir); err != nil {
 				return nil, err
 			}
 		}
@@ -179,8 +212,9 @@ func ForClaude(cfg adapters.Config, r gateway.Role, w Workspace) (adapters.Confi
 				"filesystem": map[string]any{
 					"allowWrite": []string{w.Scratch},
 					// Blocking reads outside the working folder covers home folders
-					// only, so the project's own area is denied by name.
-					"denyRead":  []string{filepath.Dir(w.Tools)},
+					// only, so the project's own area and the temporary folders are
+					// denied by name.
+					"denyRead":  []string{filepath.Dir(w.Tools), "/private/var/folders", "/private/tmp"},
 					"allowRead": []string{w.Tree, w.Scratch, w.Tools, w.Git, w.Go},
 					"denyWrite": denyWrite,
 				},
@@ -188,5 +222,8 @@ func ForClaude(cfg adapters.Config, r gateway.Role, w Workspace) (adapters.Confi
 			},
 		},
 	}}}
-	return w.limit(cfg), err
+	cfg = w.limit(cfg)
+	// Every Claude session shares one temporary folder unless this moves it.
+	cfg.ExtraEnv["CLAUDE_CODE_TMPDIR"] = w.Scratch
+	return cfg, err
 }

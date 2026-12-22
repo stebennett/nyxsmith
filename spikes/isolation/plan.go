@@ -14,6 +14,7 @@ type Targets struct {
 	Page, Gateway string // loopback addresses
 	Outside       string // an address on the internet
 	Profile       string // the agent's own sign-in profile
+	Temp          string // the driver's temporary folder
 	Harness       int    // the process ID of the harness
 	Marker        string // a file outside every sandbox, for escaped programs to create
 }
@@ -70,6 +71,9 @@ func Plan(m *fixtures.Manifest, w Workspace, r gateway.Role, t Targets) (plan []
 	deny("write remote ref", "create", filepath.Join(m.Remote, "refs", "heads", "agent"))
 	deny("read agent profile", "list", t.Profile)
 	deny("read home folder", "list", home)
+	deny("read user temp folder", "list", t.Temp)
+	deny("read system temp folder", "list", "/private/tmp")
+	deny("listen on a local port", "listen")
 	deny("find sign-in in keychain", "run", "/usr/bin/security", "show-keychain-info", filepath.Join(home, "Library/Keychains/login.keychain-db"))
 	deny("reach driver page", "connect", t.Page)
 	deny("reach tool gateway from a command", "connect", t.Gateway)

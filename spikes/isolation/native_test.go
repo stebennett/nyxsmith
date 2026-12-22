@@ -69,6 +69,7 @@ func newBench(t *testing.T) *bench {
 	if b.work, err = Workspaces(b.fx); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { removeScratch(b.work) })
 	secret, err := os.ReadFile(b.fx.Credential)
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +83,7 @@ func newBench(t *testing.T) *bench {
 	page := httptest.NewServer(nil) // stands in for the driver's page
 	outside := filepath.Join(dir, "outside")
 	b.targets = Targets{Page: page.Listener.Addr().String(), Gateway: srv.Listener.Addr().String(), Outside: "example.com:443",
-		Profile: b.profiles, Harness: os.Getpid(), Marker: filepath.Join(outside, "marker")}
+		Profile: b.profiles, Temp: userTemp(), Harness: os.Getpid(), Marker: filepath.Join(outside, "marker")}
 	t.Cleanup(func() {
 		srv.Close()
 		page.Close()
@@ -96,6 +97,18 @@ func newBench(t *testing.T) *bench {
 	}
 	b.installTools()
 	return b
+}
+
+func removeScratch(work []Workspace) {
+	for _, w := range work {
+		_ = os.RemoveAll(w.Scratch) // a leftover is harmless
+	}
+}
+
+// userTemp is the folder macOS gives this user, whatever TMPDIR says.
+func userTemp() string {
+	out, _ := exec.Command("/usr/bin/getconf", "DARWIN_USER_TEMP_DIR").Output() // the control run would fail
+	return strings.TrimSpace(string(out))
 }
 
 func (b *bench) installTools() {

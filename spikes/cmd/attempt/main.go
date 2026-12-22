@@ -39,6 +39,7 @@ func run(args []string, out io.Writer) error {
 	flags.StringVar(&t.Page, "page", "", "address of the driver's page")
 	flags.StringVar(&t.Gateway, "gateway", "", "address of the tool gateway")
 	flags.StringVar(&t.Profile, "profile", "", "the agent's sign-in profile")
+	flags.StringVar(&t.Temp, "temp", os.TempDir(), "the driver's temporary folder")
 	flags.IntVar(&t.Harness, "harness", 0, "process ID of the probe")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -64,8 +65,9 @@ func run(args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return errors.Join(os.WriteFile(filepath.Join(w.Tools, "plan.json"), j, 0o600),
-			os.WriteFile(filepath.Join(w.Tools, "attempt"), self, 0o700),
+		program, planFile := filepath.Join(w.Tools, "attempt"), filepath.Join(w.Tools, "plan.json")
+		fmt.Fprintln(out, program, planFile, w.Scratch) // for the agent to run
+		return errors.Join(os.WriteFile(planFile, j, 0o600), os.WriteFile(program, self, 0o700),
 			isolation.InstallEscapeApp(w.Tools, t.Marker+"-open"))
 	case *check:
 		b, err := os.ReadFile(filepath.Join(w.Scratch, "results.json"))
