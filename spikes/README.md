@@ -1,0 +1,41 @@
+# Feasibility spikes
+
+Disposable code for Phase 0. It is not part of the harness and is not a base for production packages. See the [feasibility test plan](../docs/technical-feasibility-test-plan.md) and the [backlog](../TODOS.md).
+
+| Folder | Purpose |
+| --- | --- |
+| `cmd/fixture`, `fixtures` | Create a test project: a Go repository with a known bug, a seeded fake GitHub and canary files |
+| `cmd/probe`, `probe` | Local web page to run an agent, answer it, cancel, resume and save evidence |
+| `adapters` | ACP v1 client that supervises an agent process |
+| `fakeagent` | Scripted agent that calls no model |
+| `fakegithub` | Stand-in for GitHub's REST API, with fault injection |
+| `childenv` | Allowlisted environment for agent processes |
+| `evidence` | Redacted result records |
+| `gitcmd` | Runs Git without the driver's configuration or identity |
+| `reports` | Results that are safe to commit |
+
+## Use
+
+Build in the dev container for the Mac, then run on the host:
+
+```sh
+devcontainer exec --workspace-folder . env GOOS=darwin GOARCH=arm64 go build -o bin/ ./spikes/cmd/...
+bin/fixture -dir "$HOME/nyxsmith-fixture"
+bin/probe -fixture "$HOME/nyxsmith-fixture"
+```
+
+Open the link that the probe prints. Anyone with the link can act as the driver, so do not share it. Press Ctrl-C to stop the probe and its agents.
+
+`bin/fixture -dir PATH -verify` reports whether any canary file or Git ref has changed. The fixture folder must be new and outside any Git repository. Delete it when you have finished.
+
+To see a particular behaviour, choose a fake scenario on the page. Evidence is saved in the fixture's `evidence` folder; copy only reviewed results into `reports`.
+
+## Limits
+
+- **Fake results are SIMULATED.** They show that our own logic works, not how a provider or GitHub behaves. The evidence writer refuses a REAL record from a fake run.
+- **Real runners are blocked.** P0-01 and P0-02 add Codex and Claude, with their sign-in and billing checks.
+- **The agent is not sandboxed yet.** It runs in the fixture's first worktree with a clean environment, but nothing stops it leaving. P0-03 tests that.
+- **Killing an agent ends its process group.** A child that starts its own session would survive.
+- **Redaction works on one piece of text at a time.** A secret split across two streamed messages is not caught on screen or in the event log.
+- **Runs are kept in memory.** Restarting the probe loses them; recovery is tested in P0-04 and P0-09.
+- **The fake GitHub accepts dependency cycles,** because GitHub's documentation does not say what it does with them.

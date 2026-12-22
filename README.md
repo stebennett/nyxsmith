@@ -43,5 +43,6 @@ The container is Linux and the product targets macOS, so native macOS checks and
 - [UI mockups](docs/harness-mockups.html): download and open in a browser
 - [Architecture decisions](docs/adr/README.md)
 - [Backlog](TODOS.md)
+- [Feasibility spikes](spikes/README.md): disposable test code and results
 
 Contributors, including coding agents, should start with [AGENTS.md](AGENTS.md).

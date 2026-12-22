@@ -107,20 +107,22 @@ Evidence: [documentation report](spikes/reports/f-02-official-docs.md)
 ### F-03 Reusable test fixture
 Needs: S-03 · Trace: test plan §3.2
 
-- [ ] Script creates the small Go repo with the known boundary bug, CI and a controllable failing commit
-- [ ] Script seeds issues A to F plus enough issues to paginate, recording the real IDs
-- [ ] Canaries with known hashes: canonical checkout, second worktree, protected directory, symlinks
-- [ ] Synthetic credential file and inert token pattern for redaction tests
-- [ ] The script refuses any repository not on the approved list
+Code and usage: [spikes](spikes/README.md)
+
+- [x] Script creates the small Go repo with the known boundary bug, CI and a controllable failing commit
+- [x] Script seeds issues A to F plus enough issues to paginate, recording the IDs that the fake GitHub returns
+- [x] Canaries with known hashes: canonical checkout, second worktree, protected directory, symlinks
+- [x] Synthetic credential file and inert token pattern for redaction tests
+- [x] The script refuses any repository not on the approved list
 
 ### F-04 Spike probe and fakes
 Needs: S-03 · Trace: test plan §3.3
 
-- [ ] Loopback-only page: choose runner, see status, sign in, run, stream, answer, cancel, resume
-- [ ] Fake and real runs are unmistakable on screen
-- [ ] Deterministic fake runtime and fake GitHub, with fault injection
-- [ ] Child processes start with a clean, allowlisted environment
-- [ ] Evidence record writer that uses the plan's template and redacts secrets
+- [x] Loopback-only page: choose runner, see status, sign in, run, stream, answer, cancel, resume (fake runner only; P0-01 and P0-02 connect the real ones)
+- [x] Fake and real runs are unmistakable on screen
+- [x] Deterministic fake runtime and fake GitHub, with fault injection
+- [x] Child processes start with a clean, allowlisted environment
+- [x] Evidence record writer that uses the plan's template and redacts secrets
 
 ### P0-01 Codex subscription execution
 Needs: F-01, F-02, F-03, F-04 · Trace: FR-03, FR-04, FR-13, FR-18, FR-19, AC-19, ADR-003
