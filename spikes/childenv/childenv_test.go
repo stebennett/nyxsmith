@@ -54,3 +54,10 @@ func TestChildDoesNotSeeParentCredentials(t *testing.T) {
 		t.Error("the child process saw OPENAI_API_KEY")
 	}
 }
+
+func TestExtraReplacesAnInheritedVariable(t *testing.T) {
+	got, err := Build([]string{"TMPDIR=/old", "HOME=/h"}, map[string]string{"TMPDIR": "/new", "GIT_CONFIG_GLOBAL": "/dev/null"})
+	if want := []string{"GIT_CONFIG_GLOBAL=/dev/null", "HOME=/h", "TMPDIR=/new"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("env = %v, %v", got, err)
+	}
+}

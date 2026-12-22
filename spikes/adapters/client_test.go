@@ -419,3 +419,27 @@ func TestAgentGetsACleanEnvironment(t *testing.T) {
 		t.Errorf("a credential variable was accepted: %v", err)
 	}
 }
+
+func TestUnattendedRunsRefuseApprovals(t *testing.T) {
+	t.Parallel()
+	r := newRecorder()
+	cfg := Config{Name: "fake", Kind: Fake, SignInMethod: "fake-login",
+		Command: []string{os.Args[0], "fake-agent", t.TempDir()}, DenyApprovals: true}
+	c, err := Start(t.Context(), cfg, t.TempDir(), r.sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.SignIn(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.NewSession(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := c.Prompt(ctx, "fake:permission"); err != nil {
+		t.Fatalf("the turn waited for an answer: %v", err)
+	}
+	r.wait(t, Denied)
+}

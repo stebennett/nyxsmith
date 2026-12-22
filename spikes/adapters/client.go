@@ -58,7 +58,15 @@ type Config struct {
 	SessionOptions map[string]string
 	// SessionMeta is the agent's own extension data for each session.
 	SessionMeta map[string]any
+	// DenyApprovals refuses every permission request. Nobody watches an
+	// unattended role, and its limits must not depend on an answer.
+	DenyApprovals bool
+	// Tools are the harness's own tool servers for each session.
+	Tools []ToolServer
 }
+
+// ToolServer is an MCP server that an agent reaches over HTTP.
+type ToolServer struct{ Name, URL, Token string }
 
 // EventKind classifies an Event.
 type EventKind string
@@ -70,6 +78,7 @@ const (
 	Question EventKind = "question" // needs an Answer with Content
 	Approval EventKind = "approval" // needs an Answer with an Option
 	Resolved EventKind = "resolved" // the request with this ID was answered
+	Denied   EventKind = "denied"   // a permission request was refused by policy
 	// BillingChecked records the reports that allowed a prompt.
 	BillingChecked EventKind = "billing"
 	Other          EventKind = "other" // an update type this client does not handle
@@ -102,6 +111,7 @@ type Field struct {
 type Option struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	Kind string `json:"-"` // such as allow_once or reject_once
 }
 
 // Answer is the driver's decision. Action is accept, decline or cancel.
@@ -260,7 +270,12 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 }
 
 func (c *Client) sessionParams() object {
-	params := object{"cwd": c.dir, "mcpServers": []any{}}
+	servers := []any{}
+	for _, t := range c.cfg.Tools {
+		servers = append(servers, object{"type": "http", "name": t.Name, "url": t.URL,
+			"headers": []any{object{"name": "Authorization", "value": "Bearer " + t.Token}}})
+	}
+	params := object{"cwd": c.dir, "mcpServers": servers}
 	if c.cfg.SessionMeta != nil {
 		params["_meta"] = c.cfg.SessionMeta
 	}
@@ -559,7 +574,7 @@ func (c *Client) request(m message) {
 		Mode      string
 		Message   string
 		ToolCall  struct{ Title string }
-		Options   []struct{ OptionID, Name string }
+		Options   []struct{ OptionID, Name, Kind string }
 		Schema    struct {
 			Properties map[string]property
 			Required   []string
@@ -577,7 +592,7 @@ func (c *Client) request(m message) {
 		kind, r.Text = Approval, p.ToolCall.Title
 	}
 	for _, o := range p.Options {
-		r.Options = append(r.Options, Option{ID: o.OptionID, Name: o.Name})
+		r.Options = append(r.Options, Option{ID: o.OptionID, Name: o.Name, Kind: o.Kind})
 	}
 	for name, property := range p.Schema.Properties {
 		r.Fields = append(r.Fields, Field{Name: name, Title: property.Title, Choices: property.choices(),
@@ -590,5 +605,16 @@ func (c *Client) request(m message) {
 	r.ID = "request-" + strconv.Itoa(c.nextReq)
 	c.requests[r.ID] = r
 	c.mu.Unlock()
+	if r.approval && c.cfg.DenyApprovals {
+		a := Answer{Action: "cancel"}
+		for _, o := range r.Options {
+			if o.Kind == "reject_once" {
+				a = Answer{Action: "accept", Option: o.ID}
+			}
+		}
+		c.sink(Event{Kind: Denied, Text: r.Text})
+		_ = c.Answer(r.ID, a) // fails only if the agent has gone
+		return
+	}
 	c.sink(Event{Kind: kind, Text: r.Text, Request: &r.Request})
 }
