@@ -17,10 +17,10 @@ import (
 )
 
 const (
-	maxMessage  = 1 << 20 // bytes in one protocol line
-	maxStderr   = 8 << 10 // bytes of diagnostics kept
-	closeGrace  = 500 * time.Millisecond
-	outputGrace = time.Second // for output held open by the agent's own children
+	maxMessage  = 1 << 20         // bytes in one protocol line
+	maxStderr   = 8 << 10         // bytes of diagnostics kept
+	closeGrace  = 3 * time.Second // for an agent to save its session
+	outputGrace = time.Second     // for output held open by the agent's own children
 )
 
 type rpcError struct {

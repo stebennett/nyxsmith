@@ -26,7 +26,7 @@ const (
 	stopping  = "stopping"  // cancel requested
 	ready     = "ready"     // the turn ended and the session is open
 	cancelled = "cancelled" // the agent process has ended
-	blocked   = "blocked"   // needs sign-in or a limit reset
+	blocked   = "blocked"   // needs sign-in, a limit reset or a billing change
 	failed    = "failed"
 )
 
@@ -233,6 +233,9 @@ func (s *Server) finish(r *run, stop string, err error) {
 // failure describes an error from an agent.
 func (s *Server) failure(err error) runView {
 	view := runView{State: failed, Error: s.redact.String(err.Error())}
+	if errors.Is(err, adapters.ErrBilling) {
+		view.State = blocked // the text says what was not proven
+	}
 	for _, known := range []error{adapters.ErrAuthRequired, adapters.ErrLimit} {
 		if errors.Is(err, known) {
 			view.State, view.Error = blocked, known.Error()
@@ -278,6 +281,12 @@ func (s *Server) answer(r *run, requestID string, a adapters.Answer) error {
 // signIn runs a runner's sign-in in its own process and waits for the result.
 func (s *Server) signIn(ctx context.Context, runner Runner) error {
 	return s.withAgent(ctx, runner, func(ctx context.Context, c *adapters.Client) error { return c.SignIn(ctx) })
+}
+
+// signOut signs a runner's own profile out. Open runs keep their processes, and
+// their next prompt is checked again.
+func (s *Server) signOut(ctx context.Context, runner Runner) error {
+	return s.withAgent(ctx, runner, func(ctx context.Context, c *adapters.Client) error { return c.SignOut(ctx) })
 }
 
 func (s *Server) status(ctx context.Context, runner Runner) adapters.Status {

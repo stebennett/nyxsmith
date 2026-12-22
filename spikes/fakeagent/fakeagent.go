@@ -30,7 +30,7 @@ const InertToken = "nyx-inert-" + "00112233445566778899aabbccddeeff"
 
 // Scenarios lists the names a prompt may select, in display order.
 var Scenarios = []string{
-	"summary", "question", "permission", "long", "secret", "thought", "duplicate", "stray",
+	"summary", "question", "choices", "permission", "long", "secret", "thought", "duplicate", "stray",
 	"rate-limit", "auth-lost", "flood", "malformed", "oversized", "crash", "hang",
 }
 
@@ -133,10 +133,18 @@ func (a *agent) signedIn() bool {
 	return err == nil
 }
 
+// report returns a report that a test placed in the state folder.
+func (a *agent) report(name string) (json.RawMessage, bool) {
+	b, err := os.ReadFile(filepath.Join(a.stateDir, name))
+	return b, err == nil
+}
+
 func (a *agent) handle(id json.RawMessage, method string, params json.RawMessage) {
 	var p struct {
 		SessionID string `json:"sessionId"`
 		MethodID  string `json:"methodId"`
+		ConfigID  string `json:"configId"`
+		Value     string `json:"value"`
 		Prompt    []struct{ Text string }
 	}
 	_ = json.Unmarshal(params, &p) // absent fields are checked below
@@ -152,7 +160,9 @@ func (a *agent) handle(id json.RawMessage, method string, params json.RawMessage
 			"authMethods": []object{{"id": "fake-login", "name": "Fake sign-in"}},
 		})
 	case "auth/status":
-		if a.signedIn() {
+		if report, ok := a.report("status.json"); ok {
+			a.reply(id, report)
+		} else if a.signedIn() {
 			a.reply(id, object{"state": "authenticated", "accounts": []object{{"label": "Fake account", "active": true}}})
 		} else {
 			a.reply(id, object{"state": "unauthenticated"})
@@ -164,6 +174,27 @@ func (a *agent) handle(id json.RawMessage, method string, params json.RawMessage
 			a.fail(id, codeAuthRequired, err.Error(), nil)
 		} else {
 			a.reply(id, object{})
+		}
+	case "quota/status":
+		if report, ok := a.report("quota.json"); ok {
+			a.reply(id, report)
+		} else {
+			a.fail(id, codeMethod, "method not found", nil)
+		}
+	case "logout":
+		if err := os.Remove(a.signInFile()); err != nil {
+			a.fail(id, codeAuthRequired, "Authentication required", nil)
+		} else {
+			a.reply(id, object{})
+		}
+	case "session/set_config_option":
+		switch p.Value {
+		case "refused":
+			a.fail(id, codeParams, "unknown value", nil)
+		case "ignored":
+			a.reply(id, object{"configOptions": []object{{"id": p.ConfigID, "currentValue": "auto"}}})
+		default:
+			a.reply(id, object{"configOptions": []object{{"id": p.ConfigID, "currentValue": p.Value}}})
 		}
 	case "session/new", "session/resume":
 		a.openSession(id, method, p.SessionID)
@@ -341,6 +372,20 @@ func (a *agent) play(session, prompt string, cancel <-chan struct{}) (string, *r
 		}
 		_ = json.Unmarshal(res, &r) // an unusable answer is reported as such
 		a.say(session, strings.TrimSpace("Answer: "+r.Action+" "+r.Content.Strategy))
+	case "choices": // in the form that the real adapters use
+		option := func(name string) object { return object{"const": name, "title": name} }
+		res, ok := a.ask("elicitation/create", object{
+			"sessionId": session, "mode": "form", "message": "Please answer the following questions.",
+			"requestedSchema": object{"type": "object", "properties": object{
+				"question_0": object{"type": "string", "title": "Approach", "oneOf": []object{option("Small"), option("Large")}},
+				"question_1": object{"type": "array", "title": "Scope", "items": object{"anyOf": []object{option("Docs"), option("Tests")}}},
+			}}}, cancel)
+		if !ok {
+			return "cancelled", nil
+		}
+		var r struct{ Content json.RawMessage }
+		_ = json.Unmarshal(res, &r) // an unusable answer is reported as such
+		a.say(session, "Answer: "+string(r.Content))
 	case "permission":
 		res, ok := a.ask("session/request_permission", object{
 			"sessionId": session,

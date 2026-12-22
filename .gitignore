@@ -5,6 +5,9 @@
 *.out
 coverage.*
 
+# Provider adapters installed for the feasibility probe
+/spikes/runtimes/*/node_modules/
+
 # Local databases
 *.sqlite
 *.sqlite-*

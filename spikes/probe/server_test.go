@@ -43,6 +43,7 @@ type harness struct {
 	fx     *fixtures.Manifest
 	evid   string
 	cursor int64
+	agent  string // the fake agent's state folder
 }
 
 type view struct {
@@ -72,7 +73,7 @@ func newHarness(t *testing.T, maxEvents int) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &harness{t: t, fx: fx, evid: filepath.Join(dir, "evidence")}
+	h := &harness{t: t, fx: fx, evid: filepath.Join(dir, "evidence"), agent: filepath.Join(dir, "agent")}
 	if err := os.Mkdir(h.evid, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +85,9 @@ func newHarness(t *testing.T, maxEvents int) *harness {
 	h.base = "http://" + h.host
 	h.probe = New(Options{Addr: h.host, Fixture: fx, EvidenceDir: h.evid, MaxEvents: maxEvents, Runners: []Runner{
 		{Config: adapters.Config{Name: "fake", Kind: adapters.Fake, SignInMethod: "fake-login",
-			Command: []string{os.Args[0], "fake-agent", filepath.Join(dir, "agent")}}},
+			Command: []string{os.Args[0], "fake-agent", h.agent}}},
+		{Config: adapters.Config{Name: "billed", Kind: adapters.Fake, SignInMethod: "fake-login", Policy: adapters.CodexSubscription,
+			Command: []string{os.Args[0], "fake-agent", h.agent}}},
 		{Config: adapters.Config{Name: "codex", Kind: adapters.Real}, Blocked: "not set up"},
 	}})
 	srv := &httptest.Server{Listener: ln, Config: &http.Server{Handler: h.probe}}
@@ -309,7 +312,7 @@ func TestRealRunnersAreBlocked(t *testing.T) {
 	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprint(out.Runners); got != "[{fake fake  unauthenticated} {codex real not set up unknown}]" {
+	if got := fmt.Sprint(out.Runners); got != "[{fake fake  unauthenticated} {billed fake  unauthenticated} {codex real not set up unknown}]" {
 		t.Errorf("runners = %s", got)
 	}
 }
@@ -443,6 +446,34 @@ func TestFakeRunCannotClaimRealEvidence(t *testing.T) {
 		"observed": "x", "assertions": []string{"a"}}, 422)
 	if files, _ := os.ReadDir(h.evid); len(files) != 0 {
 		t.Errorf("evidence was written: %v", files)
+	}
+}
+
+func TestSignOutBlocksTheNextRun(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, 0).open()
+	h.start("x")
+	h.until("ready")
+	h.post("/api/v1/signout", obj{"runner": "codex"}, 409)
+	h.post("/api/v1/signout", obj{"runner": "fake"}, 200)
+	h.post("/api/v1/runs", obj{"runner": "fake", "prompt": "x"}, 202)
+	if got := h.until("blocked"); !strings.Contains(got[len(got)-1].Run.Error, "sign-in required") {
+		t.Errorf("after sign-out = %+v", got[len(got)-1].Run)
+	}
+}
+
+func TestUnprovenBillingBlocksWithAReason(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, 0).open()
+	h.post("/api/v1/signin", obj{"runner": "billed"}, 200)
+	h.post("/api/v1/runs", obj{"runner": "billed", "prompt": "x"}, 202)
+	got := h.until("blocked")
+	if last := got[len(got)-1].Run; !strings.Contains(last.Error, "subscription not confirmed") || !strings.Contains(last.Error, "quota") && !strings.Contains(last.Error, "usage report") {
+		t.Errorf("blocked run = %+v", last)
+	}
+	b, err := os.ReadFile(filepath.Join(h.agent, "sessions", "fake-session-1.json"))
+	if err != nil || string(b) != "[]" {
+		t.Errorf("the agent received %s, %v", b, err)
 	}
 }
 

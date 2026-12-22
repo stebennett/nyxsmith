@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "Pinned codex ACP adapter for the feasibility probe",
+  "dependencies": {
+    "@agentclientprotocol/codex-acp": "2.16.1"
+  }
+}
