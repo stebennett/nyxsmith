@@ -220,6 +220,11 @@ func (s *Server) end(r *run) error {
 func (s *Server) finish(r *run, stop string, err error) {
 	view := runView{State: ready, StopReason: stop}
 	if err != nil {
+		// The run's own agent may still report an account that was signed out, so
+		// ask a new one before blaming billing.
+		if errors.Is(err, adapters.ErrBilling) && s.status(s.ctx, r.runner).State == "unauthenticated" {
+			err = adapters.ErrAuthRequired
+		}
 		view = s.failure(err)
 		s.mu.Lock()
 		client := r.client

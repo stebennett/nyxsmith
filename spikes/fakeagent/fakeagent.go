@@ -63,7 +63,9 @@ type agent struct {
 	stateDir string
 	stderr   io.Writer
 
-	statusCalls, quotaCalls int // used only while reading input
+	// Used only while reading input.
+	statusCalls, quotaCalls int
+	opened                  bool // this process has opened a session
 
 	writeMu sync.Mutex
 	out     io.Writer
@@ -172,6 +174,10 @@ func (a *agent) handle(id json.RawMessage, method string, params json.RawMessage
 			a.reply(id, object{"state": "unauthenticated"}) // noticed late, as the real adapters do
 			return
 		}
+		if report, ok := a.report("stale-login.json"); ok && a.opened {
+			a.reply(id, report) // a running adapter can miss a sign-out
+			return
+		}
 		if report, ok := a.report("status.json"); ok {
 			a.reply(id, report)
 		} else if a.signedIn() {
@@ -214,6 +220,7 @@ func (a *agent) handle(id json.RawMessage, method string, params json.RawMessage
 			a.reply(id, object{"configOptions": []object{{"id": p.ConfigID, "currentValue": p.Value}}})
 		}
 	case "session/new", "session/resume":
+		a.opened = true
 		if err := os.WriteFile(filepath.Join(a.stateDir, filepath.Base(method)+".json"), params, 0o600); err != nil {
 			a.fail(id, codeParams, err.Error(), nil)
 			return

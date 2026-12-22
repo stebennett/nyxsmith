@@ -496,6 +496,28 @@ func TestUnprovenBillingBlocksWithAReason(t *testing.T) {
 	}
 }
 
+// The agent of an open run can keep reporting the old account after a sign-out.
+func TestSignOutDuringARunIsNamedAsTheReason(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, 0).open()
+	write := func(name, text string) {
+		if err := os.WriteFile(filepath.Join(h.agent, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.post("/api/v1/signin", obj{"runner": "billed"}, 200)
+	write("stale-login.json", `{"state":"authenticated","accounts":[{"label":"ChatGPT Plus","active":true}]}`)
+	write("quota.json", `{"pools":[{"poolId":"codex","meters":[{"meterId":"primary","usedPercent":1}]},{"poolId":"credits","state":"exhausted"}]}`)
+	id := h.post("/api/v1/runs", obj{"runner": "billed", "prompt": "x"}, 202)["run_id"].(string)
+	h.until("ready")
+	h.post("/api/v1/signout", obj{"runner": "billed"}, 200)
+	write("quota.json", `{"pools":[{"poolId":"credits","state":"available"}]}`)
+	h.post("/api/v1/runs/"+id+"/prompt", obj{"prompt": "x"}, 202)
+	if got := h.until("blocked"); got[len(got)-1].Run.Error != "sign-in required" {
+		t.Errorf("reason = %q", got[len(got)-1].Run.Error)
+	}
+}
+
 func TestSandboxCommandsAndTestGate(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, 0).open()
