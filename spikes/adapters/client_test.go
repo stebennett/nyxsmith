@@ -296,6 +296,35 @@ func TestInterruptKillsAnAgentThatIgnoresIt(t *testing.T) {
 	waitDead(t, c.PID())
 }
 
+// A shell command in a session of its own must not outlive the agent, however
+// the agent ends.
+func TestDetachedCommandsEndWithTheAgent(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"detach", "detach-hang", "detach-crash"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			c, r := session(t)
+			done := prompt(c, "fake:"+scenario)
+			child, err := strconv.Atoi(strings.TrimPrefix(r.wait(t, Message).Text, "child "))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = syscall.Kill(-child, syscall.SIGKILL) })
+			if !alive(child) {
+				t.Fatal("the command is not running")
+			}
+			if scenario != "detach-crash" {
+				c.Interrupt(100 * time.Millisecond)
+			}
+			result(t, done)
+			c.Close()
+			if alive(child) {
+				t.Error("the command is still running after Close")
+			}
+		})
+	}
+}
+
 func TestResumeInANewProcess(t *testing.T) {
 	t.Parallel()
 	state := t.TempDir()

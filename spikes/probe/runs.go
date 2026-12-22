@@ -25,6 +25,7 @@ const (
 	waiting   = "waiting"   // for the driver's answer
 	stopping  = "stopping"  // cancel requested
 	ready     = "ready"     // the turn ended and the session is open
+	closed    = "closed"    // the driver ended an idle session
 	cancelled = "cancelled" // the agent process has ended
 	blocked   = "blocked"   // needs sign-in, a limit reset or a billing change
 	failed    = "failed"
@@ -101,7 +102,7 @@ func (s *Server) startRun(name, prompt string) (string, error) {
 		}
 	}
 	if active >= maxActive || s.closed {
-		return "", conflict("too many runs are open; cancel one first")
+		return "", conflict("too many runs are open; end one first")
 	}
 	r := &run{id: "run-" + strconv.Itoa(len(s.runs)+1), runner: runner}
 	s.runs[r.id] = r
@@ -197,6 +198,21 @@ func (s *Server) cancel(r *run) error {
 		r.client = nil
 		s.setView(r, func(v *runView) { v.State, v.Cancelled = cancelled, how })
 	}()
+	return nil
+}
+
+// end closes the agent of an idle run, which can be resumed later.
+func (s *Server) end(r *run) error {
+	s.mu.Lock()
+	if r.view.State != ready {
+		s.mu.Unlock()
+		return conflict("the run is " + r.view.State + ", so its session cannot be ended")
+	}
+	client := r.client
+	r.client = nil
+	s.setView(r, func(v *runView) { v.State = closed })
+	s.mu.Unlock()
+	client.Close() // may wait for updates, which need s.mu
 	return nil
 }
 

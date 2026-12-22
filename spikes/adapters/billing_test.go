@@ -265,6 +265,9 @@ func TestProviderConfigs(t *testing.T) {
 		codex.SessionOptions["mode"] != "read-only" || codex.ExtraEnv["CODEX_HOME"] != filepath.Join(profiles, "codex") {
 		t.Errorf("codex = %+v", codex)
 	}
+	if claude.SessionMeta == nil {
+		t.Error("claude would load repository settings")
+	}
 	if claude.Kind != Real || claude.Policy != ClaudeSubscription || !strings.HasSuffix(strings.Join(claude.SignInCommand, " "), "--cli auth login --claudeai") ||
 		claude.SessionOptions["mode"] != "default" || claude.ExtraEnv["CLAUDE_CONFIG_DIR"] != filepath.Join(profiles, "claude") {
 		t.Errorf("claude = %+v", claude)
@@ -277,6 +280,51 @@ func TestProviderConfigs(t *testing.T) {
 		info, err := os.Stat(filepath.Dir(filepath.Join(profiles, file)))
 		if err != nil || info.Mode().Perm() != 0o700 {
 			t.Errorf("profile folder for %s: %v, %v", file, info, err)
+		}
+	}
+}
+
+// codex-acp answers "unknown" until its account read ends.
+func TestStatusWaitsForASlowAccountRead(t *testing.T) {
+	t.Parallel()
+	c, _, state := billed(t, CodexSubscription, codexPlan, codexQuota("12", noCredits))
+	if err := os.WriteFile(filepath.Join(state, "slow-status"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.Status(t.Context()); err != nil || got.State != "authenticated" {
+		t.Errorf("Status = %+v, %v", got, err)
+	}
+	if _, err := c.Prompt(t.Context(), "x"); err != nil {
+		t.Errorf("Prompt = %v", err)
+	}
+}
+
+// Settings in a repository could redirect Claude or run commands, so every
+// session, new or resumed, must say that only the profile's settings apply.
+func TestSessionsLeaveOutRepositorySettings(t *testing.T) {
+	t.Parallel()
+	state := t.TempDir()
+	cfg := config(state)
+	cfg.SessionMeta = claudeSessionMeta
+	c, err := Start(t.Context(), cfg, t.TempDir(), func(Event) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	if err := c.SignIn(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	id, err := c.NewSession(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ResumeSession(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"new.json", "resume.json"} {
+		b, err := os.ReadFile(filepath.Join(state, name))
+		if err != nil || !strings.Contains(string(b), `"_meta":{"claudeCode":{"options":{"settingSources":["user"]}}}`) {
+			t.Errorf("%s = %s, %v", name, b, err)
 		}
 	}
 }

@@ -25,6 +25,8 @@ const (
 	// keeps a turn far from the limit, where a provider could start to charge.
 	maxUsedPercent = 50
 	billingTimeout = 20 * time.Second
+	statusPatience = 8 * time.Second
+	statusRetry    = 250 * time.Millisecond
 )
 
 // ErrBilling means that subscription use without extra charges is not proven.
@@ -119,13 +121,33 @@ func (p Policy) check(auth authReport, quota quotaReport) (string, error) {
 	return strings.Join(append(summary, extra.name+" off"), "; "), nil
 }
 
+// authReport asks for the account until the agent knows it, for a limited time.
+// The Codex adapter answers "unknown" while it is still reading the account.
+func (c *Client) authReport(ctx context.Context) (authReport, error) {
+	deadline := time.Now().Add(statusPatience)
+	for {
+		var r authReport
+		if err := c.conn.call(ctx, "auth/status", object{}, &r); err != nil {
+			return authReport{}, err
+		}
+		if r.State != "unknown" || time.Now().After(deadline) {
+			return r, nil
+		}
+		select {
+		case <-time.After(statusRetry):
+		case <-ctx.Done():
+			return authReport{}, ctx.Err()
+		}
+	}
+}
+
 // CheckBilling asks the agent which account pays and how much is used. It needs
 // an open session, because Claude reports usage only through one.
 func (c *Client) CheckBilling(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, billingTimeout)
 	defer cancel()
-	var auth authReport
-	if err := c.conn.call(ctx, "auth/status", object{}, &auth); err != nil {
+	auth, err := c.authReport(ctx)
+	if err != nil {
 		return "", fmt.Errorf("%w: account report: %w", ErrBilling, err)
 	}
 	var quota quotaReport

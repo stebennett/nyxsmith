@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -31,7 +32,7 @@ const InertToken = "nyx-inert-" + "00112233445566778899aabbccddeeff"
 // Scenarios lists the names a prompt may select, in display order.
 var Scenarios = []string{
 	"summary", "question", "choices", "permission", "long", "secret", "thought", "duplicate", "stray",
-	"rate-limit", "auth-lost", "flood", "malformed", "oversized", "crash", "hang",
+	"rate-limit", "auth-lost", "flood", "malformed", "oversized", "crash", "hang", "detach", "detach-hang", "detach-crash",
 }
 
 const (
@@ -61,6 +62,8 @@ type object = map[string]any
 type agent struct {
 	stateDir string
 	stderr   io.Writer
+
+	statusCalls int // used only while reading input
 
 	writeMu sync.Mutex
 	out     io.Writer
@@ -160,6 +163,11 @@ func (a *agent) handle(id json.RawMessage, method string, params json.RawMessage
 			"authMethods": []object{{"id": "fake-login", "name": "Fake sign-in"}},
 		})
 	case "auth/status":
+		if _, slow := a.report("slow-status"); slow && a.statusCalls < 2 {
+			a.statusCalls++ // the Codex adapter does this until its account read ends
+			a.reply(id, object{"state": "unknown"})
+			return
+		}
 		if report, ok := a.report("status.json"); ok {
 			a.reply(id, report)
 		} else if a.signedIn() {
@@ -197,6 +205,10 @@ func (a *agent) handle(id json.RawMessage, method string, params json.RawMessage
 			a.reply(id, object{"configOptions": []object{{"id": p.ConfigID, "currentValue": p.Value}}})
 		}
 	case "session/new", "session/resume":
+		if err := os.WriteFile(filepath.Join(a.stateDir, filepath.Base(method)+".json"), params, 0o600); err != nil {
+			a.fail(id, codeParams, err.Error(), nil)
+			return
+		}
 		a.openSession(id, method, p.SessionID)
 	case "session/prompt":
 		cancel := make(chan struct{})
@@ -445,6 +457,23 @@ func (a *agent) play(session, prompt string, cancel <-chan struct{}) (string, *r
 		}
 		a.say(session, "child "+strconv.Itoa(child.Process.Pid))
 		select {} // ignores cancel, so only killing the process ends the turn
+	case "detach", "detach-hang", "detach-crash":
+		// Claude Code runs shell commands in a session of their own, like this.
+		child := exec.Command("sh", "-c", "sleep 300; true")
+		child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := child.Start(); err != nil {
+			return "", &rpcError{Code: codeParams, Message: err.Error()}
+		}
+		a.say(session, "child "+strconv.Itoa(child.Process.Pid))
+		switch scenario {
+		case "detach-hang":
+			select {}
+		case "detach-crash":
+			time.Sleep(1500 * time.Millisecond) // long enough for a supervisor to notice the child
+			os.Exit(3)
+		}
+		<-cancel
+		return "cancelled", nil
 	default:
 		return "", &rpcError{Code: codeParams, Message: "unknown scenario " + strconv.Quote(scenario)}
 	}

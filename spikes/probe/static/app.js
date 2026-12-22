@@ -86,6 +86,7 @@ function card(e) {
   const sources = e.kind === 'fake' ? ['SIMULATED', 'CONTROLLED_FAULT'] : ['REAL', 'CONTROLLED_FAULT'];
   find('[name="source"]').append(...sources.map((s) => element('option', s)));
   find('.cancel').onclick = (ev) => busy(ev.target, () => send(`${path}/cancel`));
+  find('.end').onclick = (ev) => busy(ev.target, () => send(`${path}/close`));
   find('.gate').onclick = (ev) => busy(ev.target, () => send(`${path}/gate`));
   const next = find('.next');
   next.onsubmit = (ev) => {
@@ -154,6 +155,7 @@ function showRun(e) {
   if (run.resets_at) details.push(`resets: ${run.resets_at}`);
   c.find('.state').textContent = details.join('; ');
   c.find('.cancel').disabled = !['running', 'waiting'].includes(run.state);
+  c.find('.end').disabled = run.state !== 'ready';
   const next = c.find('.next');
   next.hidden = !(run.state === 'ready' || run.can_resume);
   next.dataset.command = run.state === 'ready' ? 'prompt' : 'resume';

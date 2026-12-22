@@ -377,6 +377,25 @@ func TestCancelThenResume(t *testing.T) {
 	}
 }
 
+func TestEndedSessionsMakeRoomAndCanResume(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, 0).open()
+	id := h.start("Summarise InRange")
+	h.until("ready")
+	for range maxActive - 1 {
+		h.post("/api/v1/runs", obj{"runner": "fake", "prompt": "x"}, 202)
+		h.until("ready")
+	}
+	h.post("/api/v1/runs", obj{"runner": "fake", "prompt": "x"}, 409)
+	h.post("/api/v1/runs/"+id+"/close", obj{}, 200)
+	h.post("/api/v1/runs/"+id+"/close", obj{}, 409)
+	h.post("/api/v1/runs/"+id+"/resume", obj{"prompt": "again"}, 202)
+	h.until("closed")
+	if got := text(h.until("ready")); !strings.Contains(got, "You asked before: Summarise InRange") {
+		t.Errorf("after ending and resuming = %q", got)
+	}
+}
+
 func TestFailuresAreExplicit(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, 0).open()

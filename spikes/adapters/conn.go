@@ -67,7 +67,8 @@ type conn struct {
 	stdin  io.WriteCloser
 	stderr tail
 	handle func(message) // called in order for each request and notification
-	done   chan struct{} // closed once the process and its output have ended
+	done   chan struct{} // closed once the process, its output and its commands have ended
+	tree   *tree
 
 	writeMu sync.Mutex
 
@@ -98,10 +99,23 @@ func dial(command, env []string, dir string, handle func(message)) (*conn, error
 		return nil, errors.Join(fmt.Errorf("start agent: %w", err), r.Close(), w.Close())
 	}
 	_ = w.Close() // the child has its own copy
-	exited := make(chan struct{})
+	c.tree = newTree(c.cmd.Process.Pid)
+	ended, exited := make(chan struct{}), make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-time.After(scanEvery):
+				c.tree.scan()
+			case <-ended:
+				return
+			}
+		}
+	}()
 	go func() {
 		_ = c.cmd.Wait() // the exit code adds nothing: an exit always ends the connection
-		c.kill()         // children that outlived the agent
+		close(ended)
+		_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL) // the rest of its group
+		c.tree.kill()                                         // commands in groups of their own
 		close(exited)
 	}()
 	go func() {
@@ -113,16 +127,30 @@ func dial(command, env []string, dir string, handle func(message)) (*conn, error
 	return c, nil
 }
 
-func (c *conn) kill() { _ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL) } // fails only if none is left
+// kill ends the agent at once. The agent is stopped first, so that it cannot
+// start a command between the scan and its end. Signals fail only if it has gone.
+func (c *conn) kill() {
+	_ = syscall.Kill(c.cmd.Process.Pid, syscall.SIGSTOP)
+	c.tree.scan()
+	_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL)
+}
 
 // close asks the agent to stop by ending its input, then kills it.
 func (c *conn) close() {
+	c.tree.scan() // before the agent can end
 	_ = c.stdin.Close()
-	select {
-	case <-c.done:
-	case <-time.After(closeGrace):
-		c.kill()
-		<-c.done
+	grace := time.After(closeGrace)
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-time.After(closeScan):
+			c.tree.scan()
+		case <-grace:
+			c.kill()
+			<-c.done
+			return
+		}
 	}
 }
 

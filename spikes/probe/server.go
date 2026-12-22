@@ -233,6 +233,9 @@ func (s *Server) routes() {
 	s.runRoute("cancel", func(w http.ResponseWriter, _ *http.Request, target *run) {
 		s.result(w, http.StatusAccepted, accepted, s.cancel(target))
 	})
+	s.runRoute("close", func(w http.ResponseWriter, _ *http.Request, target *run) {
+		s.result(w, http.StatusOK, accepted, s.end(target))
+	})
 	s.runRoute("answer", func(w http.ResponseWriter, r *http.Request, target *run) {
 		in, ok := decode[struct {
 			RequestID string `json:"request_id"`

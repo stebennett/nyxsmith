@@ -56,6 +56,8 @@ type Config struct {
 	Policy Policy
 	// SessionOptions are set, and must be confirmed, before the first prompt.
 	SessionOptions map[string]string
+	// SessionMeta is the agent's own extension data for each session.
+	SessionMeta map[string]any
 }
 
 // EventKind classifies an Event.
@@ -241,8 +243,8 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	if !c.status {
 		return Status{State: "unknown"}, nil
 	}
-	var res authReport
-	if err := c.conn.call(ctx, "auth/status", object{}, &res); err != nil {
+	res, err := c.authReport(ctx)
+	if err != nil {
 		return Status{State: "unknown"}, err
 	}
 	s := Status{State: res.State}
@@ -257,12 +259,20 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	return s, nil
 }
 
+func (c *Client) sessionParams() object {
+	params := object{"cwd": c.dir, "mcpServers": []any{}}
+	if c.cfg.SessionMeta != nil {
+		params["_meta"] = c.cfg.SessionMeta
+	}
+	return params
+}
+
 // NewSession opens a session and returns its ID.
 func (c *Client) NewSession(ctx context.Context) (string, error) {
 	var res struct {
 		SessionID string `json:"sessionId"`
 	}
-	if err := c.conn.call(ctx, "session/new", object{"cwd": c.dir, "mcpServers": []any{}}, &res); err != nil {
+	if err := c.conn.call(ctx, "session/new", c.sessionParams(), &res); err != nil {
 		return "", err
 	}
 	if res.SessionID == "" {
@@ -276,7 +286,8 @@ func (c *Client) ResumeSession(ctx context.Context, id string) error {
 	if !c.resume {
 		return errors.New("this agent cannot resume sessions")
 	}
-	params := object{"sessionId": id, "cwd": c.dir, "mcpServers": []any{}}
+	params := c.sessionParams()
+	params["sessionId"] = id
 	if err := c.conn.call(ctx, "session/resume", params, nil); err != nil {
 		return err
 	}

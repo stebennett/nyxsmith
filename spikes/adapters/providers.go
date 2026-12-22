@@ -24,6 +24,13 @@ remote_plugin = false
 `
 )
 
+// claudeSessionMeta loads settings only from the profile. By default Claude also
+// applies the repository's, which can pay with an API key, send requests to
+// another address or run commands. CLAUDE.md files are left out as well.
+var claudeSessionMeta = map[string]any{
+	"claudeCode": map[string]any{"options": map[string]any{"settingSources": []string{"user"}}},
+}
+
 // Codex returns the configuration for the installed Codex adapter. It writes
 // the settings of a separate Codex profile under profiles.
 func Codex(node, runtimes, profiles string) (Config, error) {
@@ -38,6 +45,15 @@ func Codex(node, runtimes, profiles string) (Config, error) {
 	}, err
 }
 
+// CodexCommands is Codex outside its plan mode. It can run commands in the
+// read-only sandbox, but it cannot ask structured questions.
+func CodexCommands(node, runtimes, profiles string) (Config, error) {
+	cfg, err := Codex(node, runtimes, profiles)
+	cfg.Name = "codex-commands"
+	cfg.SessionOptions = map[string]string{"mode": "read-only", "collaboration_mode": "default"}
+	return cfg, err
+}
+
 // Claude returns the configuration for the installed Claude adapter. It writes
 // the settings of a separate Claude Code profile under profiles.
 func Claude(node, runtimes, profiles string) (Config, error) {
@@ -48,6 +64,7 @@ func Claude(node, runtimes, profiles string) (Config, error) {
 		SignInCommand: []string{node, entry, "--cli", "auth", "login", "--claudeai"},
 		Command:       []string{node, entry},
 		ExtraEnv:      map[string]string{"CLAUDE_CONFIG_DIR": profile},
+		SessionMeta:   claudeSessionMeta,
 		// Without this, Claude approves its own actions.
 		SessionOptions: map[string]string{"mode": "default"},
 	}, err

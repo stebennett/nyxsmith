@@ -72,6 +72,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	runners := []probe.Runner{{Config: adapters.Config{Name: "scripted", Kind: adapters.Fake, SignInMethod: "fake-login",
 		Command: []string{self, fakeAgentArg, filepath.Join(*dir, "fake-agent")}}}}
 	runners = append(runners, realRunner("codex", adapters.Codex, *runtimes, *profiles),
+		realRunner("codex-commands", adapters.CodexCommands, *runtimes, *profiles),
 		realRunner("claude", adapters.Claude, *runtimes, *profiles))
 	p := probe.New(probe.Options{Addr: ln.Addr().String(), Fixture: fixture, EvidenceDir: evidenceDir, Runners: runners})
 	srv := &http.Server{Handler: p, ReadHeaderTimeout: 5 * time.Second}
