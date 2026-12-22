@@ -1,0 +1,492 @@
+// Package adapters connects the probe to coding agents over the Agent Client
+// Protocol (ACP) v1. It covers only what the feasibility tests need.
+package adapters
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/stebennett/nyxsmith/spikes/childenv"
+)
+
+const protocolVersion = 1
+
+const startTimeout = 20 * time.Second
+
+// Error codes that ACP agents use.
+const (
+	codeAuthRequired  = -32000
+	codeLimit         = -32003
+	codeInvalidParams = -32602
+	codeNoMethod      = -32601
+)
+
+// Kind says whether an agent calls a model.
+type Kind string
+
+// The kinds of agent.
+const (
+	Fake Kind = "fake" // deterministic, calls no model
+	Real Kind = "real" // uses the driver's subscription
+)
+
+// Config describes how to run an agent.
+type Config struct {
+	Name         string
+	Kind         Kind
+	Command      []string          // absolute path and arguments
+	ExtraEnv     map[string]string // checked by childenv.Build
+	SignInMethod string            // the ACP authentication method to use
+}
+
+// EventKind classifies an Event.
+type EventKind string
+
+// The kinds of event.
+const (
+	Message  EventKind = "message"  // public text from the agent
+	Tool     EventKind = "tool"     // a tool call
+	Question EventKind = "question" // needs an Answer with Content
+	Approval EventKind = "approval" // needs an Answer with an Option
+	Resolved EventKind = "resolved" // the request with this ID was answered
+	Other    EventKind = "other"    // an update type this client does not handle
+)
+
+// Event is one public update from an agent.
+type Event struct {
+	Kind    EventKind `json:"kind"`
+	Text    string    `json:"text,omitempty"`
+	Request *Request  `json:"request,omitempty"`
+}
+
+// Request is something the driver must decide.
+type Request struct {
+	ID      string   `json:"id"`
+	Text    string   `json:"text,omitempty"`
+	Fields  []Field  `json:"fields,omitempty"`
+	Options []Option `json:"options,omitempty"`
+}
+
+// Field is one value a question asks for.
+type Field struct {
+	Name     string   `json:"name"`
+	Choices  []string `json:"choices,omitempty"` // empty means free text
+	Required bool     `json:"required"`
+}
+
+// Option is one way to decide a permission request.
+type Option struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// Answer is the driver's decision. Action is accept, decline or cancel.
+type Answer struct {
+	Action  string            `json:"action"`
+	Option  string            `json:"option,omitempty"`
+	Content map[string]string `json:"content,omitempty"`
+}
+
+// Status is the agent's sign-in state. State is "unknown" if it cannot tell.
+type Status struct {
+	State string `json:"state"`
+	Label string `json:"label,omitempty"`
+}
+
+// Errors that callers act on.
+var (
+	ErrAuthRequired = errors.New("sign-in required")
+	ErrLimit        = errors.New("usage limit reached")
+	ErrProtocol     = errors.New("agent broke the protocol")
+	ErrExited       = errors.New("agent process exited")
+)
+
+// Error is a failure that the agent reported.
+type Error struct {
+	Code     int
+	Message  string
+	ResetsAt string // when a usage limit resets, if the agent said so
+}
+
+func (e *Error) Error() string { return fmt.Sprintf("agent error %d: %s", e.Code, e.Message) }
+
+// Is matches the error to ErrAuthRequired or ErrLimit by its code.
+func (e *Error) Is(target error) bool {
+	return target == ErrAuthRequired && e.Code == codeAuthRequired || target == ErrLimit && e.Code == codeLimit
+}
+
+func classify(e *rpcError) error {
+	var data struct {
+		ResetsAt string `json:"resetsAt"`
+	}
+	_ = json.Unmarshal(e.Data, &data) // the data is optional and has no fixed form
+	return &Error{Code: e.Code, Message: e.Message, ResetsAt: data.ResetsAt}
+}
+
+type pendingRequest struct {
+	id       json.RawMessage
+	approval bool
+	Request
+}
+
+// Client is a connection to one agent process with at most one session.
+type Client struct {
+	cfg    Config
+	dir    string
+	sink   func(Event)
+	conn   *conn
+	agent  string
+	status bool // the agent supports auth/status
+	resume bool // the agent supports session/resume
+
+	mu       sync.Mutex
+	session  string
+	requests map[string]pendingRequest
+	nextReq  int
+	turnDone chan struct{} // closed when the running turn ends; nil between turns
+}
+
+// Start runs the agent in dir and agrees the protocol version. It calls sink in
+// order for each event; sink must not block.
+func Start(ctx context.Context, cfg Config, dir string, sink func(Event)) (*Client, error) {
+	if len(cfg.Command) == 0 {
+		return nil, fmt.Errorf("agent %s has no command", cfg.Name)
+	}
+	env, err := childenv.Build(os.Environ(), cfg.ExtraEnv)
+	if err != nil {
+		return nil, err
+	}
+	c := &Client{cfg: cfg, dir: dir, sink: sink, requests: map[string]pendingRequest{}}
+	if c.conn, err = dial(cfg.Command, env, dir, c.receive); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, startTimeout)
+	defer cancel()
+	if err := c.initialize(ctx); err != nil {
+		c.Close()
+		return nil, fmt.Errorf("start %s: %w: %s", cfg.Name, err, strings.TrimSpace(c.Diagnostics()))
+	}
+	return c, nil
+}
+
+type object = map[string]any
+
+func (c *Client) initialize(ctx context.Context) error {
+	var res struct {
+		ProtocolVersion int
+		AgentInfo       struct{ Name, Version string }
+		Capabilities    struct {
+			Auth                struct{ Status *struct{} }
+			SessionCapabilities struct{ Resume *struct{} }
+		} `json:"agentCapabilities"`
+	}
+	err := c.conn.call(ctx, "initialize", object{
+		"protocolVersion":    protocolVersion,
+		"clientCapabilities": object{"elicitation": object{"form": object{}}},
+		"clientInfo":         object{"name": "nyxsmith-probe", "title": "nyxsmith feasibility probe", "version": "0"},
+	}, &res)
+	if err != nil {
+		return err
+	}
+	if res.ProtocolVersion != protocolVersion {
+		return fmt.Errorf("%w: it chose version %d, not %d", ErrProtocol, res.ProtocolVersion, protocolVersion)
+	}
+	c.agent = res.AgentInfo.Name + " " + res.AgentInfo.Version
+	c.status = res.Capabilities.Auth.Status != nil
+	c.resume = res.Capabilities.SessionCapabilities.Resume != nil
+	return nil
+}
+
+// Agent returns the name and version that the agent reported.
+func (c *Client) Agent() string { return c.agent }
+
+// PID returns the agent's process ID.
+func (c *Client) PID() int { return c.conn.cmd.Process.Pid }
+
+// Diagnostics returns the end of the agent's standard error. It is not redacted.
+func (c *Client) Diagnostics() string { return c.conn.stderr.String() }
+
+// Close ends the agent and every process it started.
+func (c *Client) Close() { c.conn.close() }
+
+// Status reports whether the agent is signed in.
+func (c *Client) Status(ctx context.Context) (Status, error) {
+	if !c.status {
+		return Status{State: "unknown"}, nil
+	}
+	var res struct {
+		State    string
+		Accounts []struct {
+			Label  string
+			Active bool
+		}
+	}
+	if err := c.conn.call(ctx, "auth/status", object{}, &res); err != nil {
+		return Status{State: "unknown"}, err
+	}
+	s := Status{State: res.State}
+	if !slices.Contains([]string{"authenticated", "unauthenticated", "not_required"}, s.State) {
+		s.State = "unknown"
+	}
+	for _, a := range res.Accounts {
+		if a.Active {
+			s.Label = a.Label
+		}
+	}
+	return s, nil
+}
+
+// SignIn runs the configured sign-in method and waits for it to finish.
+func (c *Client) SignIn(ctx context.Context) error {
+	return c.conn.call(ctx, "authenticate", object{"methodId": c.cfg.SignInMethod}, nil)
+}
+
+// NewSession opens a session and returns its ID.
+func (c *Client) NewSession(ctx context.Context) (string, error) {
+	var res struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := c.conn.call(ctx, "session/new", object{"cwd": c.dir, "mcpServers": []any{}}, &res); err != nil {
+		return "", err
+	}
+	if res.SessionID == "" {
+		return "", fmt.Errorf("%w: the new session has no ID", ErrProtocol)
+	}
+	c.setSession(res.SessionID)
+	return res.SessionID, nil
+}
+
+// ResumeSession reopens a session that an earlier process created.
+func (c *Client) ResumeSession(ctx context.Context, id string) error {
+	if !c.resume {
+		return errors.New("this agent cannot resume sessions")
+	}
+	params := object{"sessionId": id, "cwd": c.dir, "mcpServers": []any{}}
+	if err := c.conn.call(ctx, "session/resume", params, nil); err != nil {
+		return err
+	}
+	c.setSession(id)
+	return nil
+}
+
+func (c *Client) setSession(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.session = id
+}
+
+// Prompt runs one turn and returns the agent's stop reason.
+func (c *Client) Prompt(ctx context.Context, text string) (string, error) {
+	c.mu.Lock()
+	if c.session == "" || c.turnDone != nil {
+		c.mu.Unlock()
+		return "", errors.New("no session is ready for a prompt")
+	}
+	session, done := c.session, make(chan struct{})
+	c.turnDone = done
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.turnDone = nil
+		clear(c.requests) // an answer after the turn has no meaning
+		c.mu.Unlock()
+		close(done)
+	}()
+	var res struct {
+		StopReason string `json:"stopReason"`
+	}
+	params := object{"sessionId": session, "prompt": []object{{"type": "text", "text": text}}}
+	if err := c.conn.call(ctx, "session/prompt", params, &res); err != nil {
+		return "", err
+	}
+	if res.StopReason == "" {
+		return "", fmt.Errorf("%w: the turn has no stop reason", ErrProtocol)
+	}
+	return res.StopReason, nil
+}
+
+// Interrupt asks the agent to stop the running turn. If the turn has not ended
+// after grace, it kills the agent. It reports whether the agent complied.
+func (c *Client) Interrupt(grace time.Duration) bool {
+	c.mu.Lock()
+	session, done := c.session, c.turnDone
+	open := make([]string, 0, len(c.requests))
+	for id := range c.requests {
+		open = append(open, id)
+	}
+	c.mu.Unlock()
+	if done == nil {
+		return true
+	}
+	// If a write fails the agent has gone, and the wait below ends at once.
+	_ = c.conn.notify("session/cancel", object{"sessionId": session})
+	for _, id := range open {
+		_ = c.Answer(id, Answer{Action: "cancel"})
+	}
+	select {
+	case <-done:
+		return true
+	case <-time.After(grace):
+		c.conn.kill()
+		<-done
+		return false
+	}
+}
+
+// Answer sends the driver's decision. Each request takes one valid answer.
+func (c *Client) Answer(requestID string, a Answer) error {
+	c.mu.Lock()
+	r, ok := c.requests[requestID]
+	var result any
+	err := fmt.Errorf("no open request %q", requestID)
+	if ok {
+		result, err = r.result(a)
+	}
+	if err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	delete(c.requests, requestID)
+	c.mu.Unlock()
+	b, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	if err := c.conn.send(message{ID: r.id, Result: b}); err != nil {
+		return err
+	}
+	c.sink(Event{Kind: Resolved, Text: a.Action, Request: &Request{ID: requestID}})
+	return nil
+}
+
+func (r pendingRequest) result(a Answer) (any, error) {
+	if !slices.Contains([]string{"accept", "decline", "cancel"}, a.Action) {
+		return nil, fmt.Errorf("unknown action %q", a.Action)
+	}
+	if r.approval {
+		if a.Action != "accept" {
+			return object{"outcome": object{"outcome": "cancelled"}}, nil
+		}
+		if !slices.ContainsFunc(r.Options, func(o Option) bool { return o.ID == a.Option }) {
+			return nil, fmt.Errorf("option %q was not offered", a.Option)
+		}
+		return object{"outcome": object{"outcome": "selected", "optionId": a.Option}}, nil
+	}
+	if a.Action != "accept" {
+		return object{"action": a.Action}, nil
+	}
+	known := 0
+	for _, f := range r.Fields {
+		value, ok := a.Content[f.Name]
+		if ok {
+			known++
+		}
+		if f.Required && value == "" {
+			return nil, fmt.Errorf("%s is required", f.Name)
+		}
+		if ok && len(f.Choices) > 0 && !slices.Contains(f.Choices, value) {
+			return nil, fmt.Errorf("%q is not a choice for %s", value, f.Name)
+		}
+	}
+	if known != len(a.Content) {
+		return nil, errors.New("the answer has a field that was not asked for")
+	}
+	return object{"action": "accept", "content": a.Content}, nil
+}
+
+func (c *Client) receive(m message) {
+	switch m.Method {
+	case "session/update":
+		c.update(m.Params)
+	case "session/request_permission", "elicitation/create":
+		c.request(m)
+	default:
+		if m.ID != nil { // a method we did not offer, such as file access
+			c.reject(m.ID, codeNoMethod, "method not supported")
+		}
+	}
+}
+
+func (c *Client) reject(id json.RawMessage, code int, text string) {
+	// If this fails the agent has gone, which the running call reports.
+	_ = c.conn.send(message{ID: id, Error: &rpcError{Code: code, Message: text}})
+}
+
+func (c *Client) isCurrent(session string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return session != "" && session == c.session
+}
+
+func (c *Client) update(params json.RawMessage) {
+	var p struct {
+		SessionID string `json:"sessionId"`
+		Update    struct {
+			Kind    string          `json:"sessionUpdate"`
+			Title   string          `json:"title"`
+			Content json.RawMessage `json:"content"`
+		}
+	}
+	if err := json.Unmarshal(params, &p); err != nil || !c.isCurrent(p.SessionID) {
+		return
+	}
+	switch p.Update.Kind {
+	case "agent_message_chunk":
+		var content struct{ Text string }
+		_ = json.Unmarshal(p.Update.Content, &content) // non-text content has no text
+		c.sink(Event{Kind: Message, Text: content.Text})
+	case "tool_call":
+		c.sink(Event{Kind: Tool, Text: p.Update.Title})
+	case "agent_thought_chunk":
+		// Hidden reasoning is never recorded.
+	default:
+		c.sink(Event{Kind: Other, Text: p.Update.Kind})
+	}
+}
+
+// request records a question or permission request until the driver answers.
+func (c *Client) request(m message) {
+	var p struct {
+		SessionID string `json:"sessionId"`
+		Mode      string
+		Message   string
+		ToolCall  struct{ Title string }
+		Options   []struct{ OptionID, Name string }
+		Schema    struct {
+			Properties map[string]struct{ Enum []string }
+			Required   []string
+		} `json:"requestedSchema"`
+	}
+	r := pendingRequest{id: m.ID, approval: m.Method == "session/request_permission"}
+	err := json.Unmarshal(m.Params, &p)
+	if err != nil || m.ID == nil || !c.isCurrent(p.SessionID) || !r.approval && p.Mode != "form" {
+		c.reject(m.ID, codeInvalidParams, "request not supported")
+		return
+	}
+	kind := Question
+	r.Text = p.Message
+	if r.approval {
+		kind, r.Text = Approval, p.ToolCall.Title
+	}
+	for _, o := range p.Options {
+		r.Options = append(r.Options, Option{ID: o.OptionID, Name: o.Name})
+	}
+	for name, property := range p.Schema.Properties {
+		r.Fields = append(r.Fields, Field{Name: name, Choices: property.Enum, Required: slices.Contains(p.Schema.Required, name)})
+	}
+	slices.SortFunc(r.Fields, func(a, b Field) int { return strings.Compare(a.Name, b.Name) })
+	c.mu.Lock()
+	c.nextReq++
+	r.ID = "request-" + strconv.Itoa(c.nextReq)
+	c.requests[r.ID] = r
+	c.mu.Unlock()
+	c.sink(Event{Kind: kind, Request: &r.Request})
+}
