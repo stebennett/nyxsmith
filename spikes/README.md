@@ -10,10 +10,11 @@ Disposable code for Phase 0. It is not part of the harness and is not a base for
 | `isolation`, `cmd/attempt` | Limits for each role, and a program that tries to get past them |
 | `scriptmodel` | Stand-in for a provider's model, to drive the real agent programs |
 | `gateway` | Tools that each role may use, over MCP |
-| `broker` | The only code that commits and pushes for an agent |
+| `ghcli` | Signs in to GitHub through the GitHub CLI, without holding the token |
+| `broker` | The only code that starts branches, commits and pushes for an agent |
 | `runtimes` | Pinned Codex and Claude ACP adapters |
 | `fakeagent` | Scripted agent that calls no model |
-| `fakegithub` | Stand-in for GitHub's REST API, with fault injection |
+| `fakegithub` | Stand-in for GitHub's REST API, sign-in and Git server, with fault injection |
 | `issues` | Sync, edits, dependencies and interrupted writes for the GitHub Issues backlog |
 | `childenv` | Allowlisted environment for agent processes |
 | `evidence` | Redacted result records |
@@ -39,6 +40,8 @@ The probe starts with only the fake agent. To add Codex and Claude, install the 
 (cd spikes/runtimes/claude && npm ci --ignore-scripts)
 bin/probe -fixture "$HOME/nyxsmith-fixture" -runtimes "$PWD/spikes/runtimes" -profiles "$HOME/nyxsmith-profiles"
 ```
+
+To show the GitHub connection, add `-gh` with the path of the GitHub CLI program, for example `/opt/homebrew/bin/gh`. It uses your existing sign-in, and can renew it if it has expired. A wrapper script is refused.
 
 `bin/fixture -dir PATH -verify` reports whether any canary file or Git ref has changed. The fixture folder must be new and outside any Git repository. Delete it when you have finished.
 

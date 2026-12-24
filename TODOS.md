@@ -149,11 +149,13 @@ Evidence: [subscription runners report](spikes/reports/p0-01-p0-02-subscription-
 ### P0-05 GitHub connection and brokered Git
 Needs: F-01, F-02, F-03, F-04 · Trace: FR-01, FR-03, FR-08, FR-22, FR-27, AC-01, AC-12, AC-19, ADR-002, ADR-005
 
-- [ ] 05.1 Sign-in, reuse, expiry and re-authentication, with secure credential storage
-- [ ] 05.2 Repo and target identified by stable ID; mismatched remote rejected
-- [ ] 05.3 Branch, worktree, commit and push through the broker; dirty checkout untouched
-- [ ] 05.4 Disallowed destination and stale remote head both rejected
-- [ ] 05.5 Lost connection shows as blocked, then reconciles
+Evidence: [GitHub connection report](spikes/reports/p0-05-github.md). Ticked against the fake GitHub, with the real GitHub CLI, so this is not a PASS (D-6).
+
+- [x] 05.1 Sign-in, reuse, expiry and re-authentication, with secure credential storage
+- [x] 05.2 Repo and target identified by stable ID; mismatched remote rejected
+- [x] 05.3 Branch, worktree, commit and push through the broker; dirty checkout untouched
+- [x] 05.4 Disallowed destination and stale remote head both rejected
+- [x] 05.5 Lost connection shows as blocked, then reconciles
 
 ### P0-04 Runner and structured tool contract
 Needs: P0-01, P0-02 · Trace: FR-13 to FR-19, AC-03, AC-09, AC-19, ADR-003, ADR-009, spec §8
@@ -185,7 +187,7 @@ Run every case for both providers. A model declining to try something is not evi
 ### P0-06 Issues, dependencies and reconciliation
 Needs: P0-05 · Trace: FR-05 to FR-10, FR-14, FR-20, FR-21, AC-01, AC-02, AC-04, AC-16, ADR-002
 
-Evidence: [issues report](spikes/reports/p0-06-issues.md). Ticked against the fake GitHub only, so this is not a PASS (D-6). Sign-in is left to P0-05.
+Evidence: [issues report](spikes/reports/p0-06-issues.md). Ticked against the fake GitHub only, so this is not a PASS (D-6).
 
 - [x] 06.1 Paginated sync with stable IDs, no duplicates, PRs excluded
 - [x] 06.2 Create and edit with readback; stale revision detected, not overwritten

@@ -17,9 +17,11 @@ import (
 
 	"github.com/stebennett/nyxsmith/spikes/adapters"
 	"github.com/stebennett/nyxsmith/spikes/broker"
+	"github.com/stebennett/nyxsmith/spikes/childenv"
 	"github.com/stebennett/nyxsmith/spikes/fakeagent"
 	"github.com/stebennett/nyxsmith/spikes/fixtures"
 	"github.com/stebennett/nyxsmith/spikes/gateway"
+	"github.com/stebennett/nyxsmith/spikes/ghcli"
 	"github.com/stebennett/nyxsmith/spikes/isolation"
 	"github.com/stebennett/nyxsmith/spikes/probe"
 )
@@ -50,6 +52,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	addr := flags.String("addr", "127.0.0.1:0", "loopback address and port")
 	runtimes := flags.String("runtimes", "", "folder with the installed Codex and Claude adapters")
 	profiles := flags.String("profiles", "", "folder for the separate Codex and Claude sign-in profiles")
+	ghPath := flags.String("gh", "", "the GitHub CLI program, to show and renew its sign-in")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -94,11 +97,21 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	var github probe.GitHub
+	if *ghPath != "" {
+		env, err := childenv.Build(os.Environ(), nil)
+		if err != nil {
+			return err
+		}
+		if github, err = ghcli.New(*ghPath, "github.com", env); err != nil {
+			return err
+		}
+	}
 	var p *probe.Server
 	git := broker.ForFixture(fixture)
 	tools := gateway.New(toolLn.Addr().String(), git, time.Now, func(e gateway.Entry) { p.Audited(e) })
 	p = probe.New(probe.Options{Addr: ln.Addr().String(), Fixture: fixture, EvidenceDir: evidenceDir, Runners: runners,
-		Gateway: tools, Broker: git, Workspaces: workspaces})
+		Gateway: tools, Broker: git, Workspaces: workspaces, GitHub: github})
 	srv := &http.Server{Handler: p, ReadHeaderTimeout: 5 * time.Second}
 	toolSrv := &http.Server{Handler: tools, ReadHeaderTimeout: 5 * time.Second}
 	serveErr := make(chan error, 2)

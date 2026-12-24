@@ -73,6 +73,28 @@ async function loadRunners() {
   showScenario();
 }
 
+const githubStates = {
+  blocked: 'Not set up. Start the probe with -gh.', connected: 'Connected', signed_out: 'Signed out',
+  expired: 'GitHub no longer accepts the sign-in. Sign in again.', unreachable: 'GitHub cannot be reached',
+  insecure: 'Blocked: the token is not in the keychain', limited: 'Blocked: the sign-in has no access to repositories',
+};
+
+async function loadGitHub() {
+  const res = await fetch('/api/v1/github');
+  if (!res.ok) { $('github').textContent = 'Could not check GitHub.'; return; }
+  const { state, login, signing_in: active, prompt, error } = await res.json();
+  const text = [active ? 'Waiting for you to sign in' : githubStates[state] ?? 'Unknown', login, error].filter(Boolean).join(', ');
+  if ($('github').textContent !== text) $('github').textContent = text; // so that it is announced once
+  $('github-signin').hidden = active || !['signed_out', 'expired'].includes(state);
+  $('github-cancel').hidden = !active;
+  $('github-code').hidden = !prompt;
+  if (prompt) {
+    $('github-code').querySelector('strong').textContent = prompt.code;
+    $('github-code').querySelector('a').href = prompt.url; // checked by the server
+  }
+  if (active) setTimeout(loadGitHub, 1000);
+}
+
 const selectedRunner = () => document.querySelector('input[name="runner"]:checked');
 const showScenario = () => { $('scenario-row').hidden = selectedRunner()?.dataset.kind !== 'fake'; };
 
@@ -194,6 +216,12 @@ $('start').onsubmit = (ev) => {
     runner: runner.value, role: $('role').value, unit: $('unit').value, prompt: $('prompt').value,
   }));
 };
+for (const command of ['signin', 'cancel']) {
+  $(`github-${command}`).onclick = (ev) => busy(ev.target, async () => {
+    await send(`/github/${command}`);
+    await loadGitHub();
+  });
+}
 $('verify').onclick = (ev) => busy(ev.target, () => send('/commands', { type: 'verify_canaries' }));
 
 const stream = new EventSource('/api/v1/events');
@@ -204,3 +232,4 @@ stream.onerror = () => {
 };
 stream.onmessage = (ev) => showEvent(JSON.parse(ev.data));
 loadRunners();
+loadGitHub();

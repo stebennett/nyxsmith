@@ -1,5 +1,6 @@
 // Package broker is the only part of the spikes that writes Git for an agent.
-// It commits one unit's worktree and pushes only that unit's branch. It records
+// It starts units from the target branch, commits their worktrees and pushes only
+// their own branches. It records
 // merge requests instead of merging; P0-07 tests a real merge.
 package broker
 
@@ -37,8 +38,15 @@ type unit struct{ worktree, gitDir, branch string }
 
 // Broker owns the Git writes of one fixture.
 type Broker struct {
-	remote, target string
-	units          map[string]unit
+	remote Remote
+	target string // full ref name
+
+	// These are set only by Connect.
+	get                           func(ctx context.Context, path string, into any) error
+	repoID                        int64
+	repo, checkout, gitDir, trees string
+
+	units map[string]unit
 
 	mu       sync.Mutex // one Git write at a time
 	approved map[string]Manifest
@@ -47,7 +55,8 @@ type Broker struct {
 
 // ForFixture returns the broker for a fixture's worktrees.
 func ForFixture(m *fixtures.Manifest) *Broker {
-	b := &Broker{remote: m.Remote, target: "refs/heads/main", units: map[string]unit{}, approved: map[string]Manifest{}}
+	b := &Broker{remote: Remote{URL: m.Remote, Dir: filepath.Join(filepath.Dir(m.Remote), "broker.git"),
+		Objects: filepath.Join(m.Checkout, ".git", "objects")}, target: "refs/heads/main", units: map[string]unit{}, approved: map[string]Manifest{}}
 	for _, path := range m.Worktrees {
 		name := filepath.Base(path)
 		b.units[name] = unit{worktree: path, gitDir: filepath.Join(m.Checkout, ".git", "worktrees", name), branch: "refs/heads/fixture/" + name}
@@ -83,26 +92,13 @@ func (b *Broker) Head(ctx context.Context, name string) (string, error) {
 }
 
 // Checkpoint commits everything in a unit's worktree and pushes its branch. It
-// refuses if the unit is not at expectedHead.
+// refuses if the unit is not at expectedHead. If the push fails it still returns
+// the new commit, which stays in the unit until Reconcile or a later push.
 func (b *Broker) Checkpoint(ctx context.Context, name, expectedHead, summary string) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	u, err := b.unit(name)
+	u, err := b.unitAt(ctx, name, expectedHead)
 	if err != nil {
-		return "", err
-	}
-	head, err := b.Head(ctx, name)
-	if err != nil {
-		return "", err
-	}
-	current, err := u.git(ctx, "symbolic-ref", "HEAD")
-	if err != nil {
-		return "", err
-	}
-	if head != expectedHead || current != u.branch {
-		return "", refuse("the unit is at %s on %s", head, current)
-	}
-	if err := noNestedRepository(u.worktree); err != nil {
 		return "", err
 	}
 	if _, err := u.git(ctx, "add", "--all"); err != nil {
@@ -122,20 +118,7 @@ func (b *Broker) Checkpoint(ctx context.Context, name, expectedHead, summary str
 	if err != nil {
 		return "", err
 	}
-	return sha, b.push(ctx, u, head, sha)
-}
-
-// push moves a unit's remote branch, and only if it is where the broker left it.
-func (b *Broker) push(ctx context.Context, u unit, was, sha string) error {
-	remote, err := gitcmd.Run(ctx, b.remote, "for-each-ref", "--format=%(objectname)", u.branch)
-	if err != nil {
-		return err
-	}
-	if remote != "" && remote != was {
-		return refuse("the remote branch is at an unexpected commit %s", remote)
-	}
-	_, err = u.git(ctx, "push", "-q", "--no-verify", "--force-with-lease="+u.branch+":"+remote, b.remote, sha+":"+u.branch)
-	return err
+	return sha, b.push(ctx, u, sha)
 }
 
 // noNestedRepository stops Git from reading a configuration that an agent wrote.
@@ -157,10 +140,10 @@ func (b *Broker) state(ctx context.Context, name string) (head, base string, err
 	if err != nil {
 		return "", "", err
 	}
-	if head, err = gitcmd.Run(ctx, b.remote, "for-each-ref", "--format=%(objectname)", u.branch); err != nil {
+	if head, err = b.remote.Ref(ctx, u.branch); err != nil {
 		return "", "", err
 	}
-	base, err = gitcmd.Run(ctx, b.remote, "for-each-ref", "--format=%(objectname)", b.target)
+	base, err = b.remote.Ref(ctx, b.target)
 	return head, base, err
 }
 

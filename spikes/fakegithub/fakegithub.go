@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,6 +57,8 @@ type RepoConfig struct {
 	// RequiredCheck must succeed on the exact head before a merge into the
 	// default branch, which must also be up to date (GitHub's strict mode).
 	RequiredCheck string `json:"required_check"`
+	// ReadOnly means that the account may not push.
+	ReadOnly bool `json:"read_only"`
 }
 
 type repository struct {
@@ -101,7 +102,9 @@ type Server struct {
 	now    func() time.Time
 	state  state
 	faults []Fault
-	mux    *http.ServeMux
+	// decision settles the next poll of a device sign-in.
+	decision Decision
+	mux      *http.ServeMux
 }
 
 // Open loads the state saved at path, or starts empty if there is none.
@@ -202,8 +205,15 @@ func (s *Server) takeFault(r *http.Request) FaultKind {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	want := "Bearer " + s.token
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(want)) != 1 {
+	if s.signIn(w, r) {
+		return
+	}
+	next := s.mux.ServeHTTP
+	if strings.Contains(r.URL.Path, ".git/") {
+		next = s.git
+		w.Header().Set("WWW-Authenticate", `Basic realm="GitHub"`) // makes Git ask its credential helper
+	}
+	if !s.authorised(r) {
 		fail(w, http.StatusUnauthorized, "Bad credentials")
 		return
 	}
@@ -220,10 +230,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case DropBefore:
 		panic(http.ErrAbortHandler)
 	case DropAfter:
-		s.mux.ServeHTTP(&discard{header: http.Header{}}, r)
+		next(&discard{header: http.Header{}}, r)
 		panic(http.ErrAbortHandler) // makes net/http close the connection without a reply
 	default:
-		s.mux.ServeHTTP(w, r)
+		next(w, r)
 	}
 }
 
@@ -315,6 +325,7 @@ func (s *Server) routes() {
 	handle("PUT /pulls/{number}/merge", withPull(s.merge))
 	handle("GET /commits/{sha}/check-runs", s.listChecks)
 	s.mux.HandleFunc("POST /graphql", s.graphql)
+	s.mux.HandleFunc("GET /{$}", s.viewer) // the CLI reads its token's scopes here
 }
 
 type issueHandler func(r *http.Request, repo *repository, number int, it *issue) result
@@ -348,6 +359,7 @@ func decode(r *http.Request, into any) error {
 func (s *Server) getRepo(_ http.ResponseWriter, _ *http.Request, repo *repository) result {
 	return result{http.StatusOK, map[string]any{
 		"id": repo.ID, "full_name": repo.FullName, "default_branch": repo.DefaultBranch,
+		"permissions": map[string]any{"push": !repo.ReadOnly},
 	}}
 }
 
@@ -620,13 +632,19 @@ func (s *Server) updatePull(r *http.Request, repo *repository, number int, it *i
 	return result{http.StatusOK, s.pullJSON(r.Context(), repo, it, number)}
 }
 
-// graphql supports only markPullRequestReadyForReview, which has no REST form.
+// graphql supports only markPullRequestReadyForReview, which has no REST form,
+// and the query that the CLI sends after a sign-in.
 func (s *Server) graphql(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Query     string            `json:"query"`
 		Variables map[string]string `json:"variables"`
 	}
-	if err := decode(r, &in); err != nil || !strings.Contains(in.Query, "markPullRequestReadyForReview") {
+	err := decode(r, &in)
+	if err == nil && strings.Contains(in.Query, "viewer{login}") {
+		write(w, result{http.StatusOK, map[string]any{"data": map[string]any{"viewer": map[string]any{"login": Login}}}})
+		return
+	}
+	if err != nil || !strings.Contains(in.Query, "markPullRequestReadyForReview") {
 		fail(w, http.StatusBadRequest, "Unsupported query")
 		return
 	}

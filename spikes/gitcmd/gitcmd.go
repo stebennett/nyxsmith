@@ -19,6 +19,11 @@ const timeout = 30 * time.Second
 // Run executes git in dir and returns its trimmed standard output. Commits get
 // a fixed identity and date, so the same content always has the same hash.
 func Run(ctx context.Context, dir string, args ...string) (string, error) {
+	return RunEnv(ctx, dir, nil, args...)
+}
+
+// RunEnv is Run with extra environment entries, which replace earlier ones.
+func RunEnv(ctx context.Context, dir string, extra []string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	env, err := childenv.Build(os.Environ(), nil)
@@ -33,6 +38,7 @@ func Run(ctx context.Context, dir string, args ...string) (string, error) {
 		"GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.invalid",
 		"GIT_AUTHOR_DATE=2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T00:00:00Z",
 	)
+	cmd.Env = append(cmd.Env, extra...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
