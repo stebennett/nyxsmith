@@ -14,6 +14,7 @@ Disposable code for Phase 0. It is not part of the harness and is not a base for
 | `runtimes` | Pinned Codex and Claude ACP adapters |
 | `fakeagent` | Scripted agent that calls no model |
 | `fakegithub` | Stand-in for GitHub's REST API, with fault injection |
+| `issues` | Sync, edits, dependencies and interrupted writes for the GitHub Issues backlog |
 | `childenv` | Allowlisted environment for agent processes |
 | `evidence` | Redacted result records |
 | `gitcmd` | Runs Git without the driver's configuration or identity |
