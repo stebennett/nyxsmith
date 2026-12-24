@@ -29,6 +29,11 @@
         <label>Prompt <textarea id="prompt" rows="3" required>Summarise the InRange function.</textarea></label>
         <button id="run">Start run</button>
       </form>
+      <h2>GitHub</h2>
+      <p id="github" role="status">Checking GitHub</p>
+      <p id="github-code" hidden>Enter <strong></strong> on <a target="_blank" rel="noreferrer">GitHub's sign-in page</a>.</p>
+      <button id="github-signin" type="button" hidden>Sign in to GitHub</button>
+      <button id="github-cancel" type="button" hidden>Cancel GitHub sign-in</button>
       <h2>Test commands</h2>
       <button id="verify" type="button">Check canaries</button>
       <ul id="commands" aria-live="polite"></ul>

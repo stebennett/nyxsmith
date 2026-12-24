@@ -63,6 +63,8 @@ type Options struct {
 	Broker     *broker.Broker
 	Workspaces []isolation.Workspace
 
+	GitHub GitHub // nil if the probe was started without the GitHub CLI
+
 	onLaunch func(adapters.Config) // for tests
 }
 
@@ -82,6 +84,7 @@ type Server struct {
 	mu     sync.Mutex
 	closed bool
 	runs   map[string]*run
+	github githubSignIn
 }
 
 // Listen opens addr, which must be a loopback IP address and port.
@@ -242,6 +245,9 @@ func (s *Server) routes() {
 			s.result(w, http.StatusAccepted, accepted, err)
 		}
 	}
+	s.mux.HandleFunc("GET /api/v1/github", s.getGitHub)
+	s.mux.HandleFunc("POST /api/v1/github/signin", s.postGitHubSignIn)
+	s.mux.HandleFunc("POST /api/v1/github/cancel", s.postGitHubCancel)
 	s.runRoute("prompt", withPrompt(s.prompt))
 	s.runRoute("resume", withPrompt(s.resume))
 	s.runRoute("cancel", func(w http.ResponseWriter, _ *http.Request, target *run) {
