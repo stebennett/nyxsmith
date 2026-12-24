@@ -185,11 +185,13 @@ Run every case for both providers. A model declining to try something is not evi
 ### P0-06 Issues, dependencies and reconciliation
 Needs: P0-05 · Trace: FR-05 to FR-10, FR-14, FR-20, FR-21, AC-01, AC-02, AC-04, AC-16, ADR-002
 
-- [ ] 06.1 Paginated sync with stable IDs, no duplicates, PRs excluded
-- [ ] 06.2 Create and edit with readback; stale revision detected, not overwritten
-- [ ] 06.3 Native dependencies; cycles rejected; text mentions ignored
-- [ ] 06.4 Completed, not planned, reopened and changed criteria told apart
-- [ ] 06.5 Interrupted write retried without a duplicate issue
+Evidence: [issues report](spikes/reports/p0-06-issues.md). Ticked against the fake GitHub only, so this is not a PASS (D-6). Sign-in is left to P0-05.
+
+- [x] 06.1 Paginated sync with stable IDs, no duplicates, PRs excluded
+- [x] 06.2 Create and edit with readback; stale revision detected, not overwritten
+- [x] 06.3 Native dependencies; cycles rejected; text mentions ignored
+- [x] 06.4 Completed, not planned, reopened and changed criteria told apart
+- [x] 06.5 Interrupted write retried without a duplicate issue
 
 ### P0-07 Draft PR, CI and guarded merge
 Needs: P0-05, P0-06 · Trace: FR-10, FR-23 to FR-27, AC-06, AC-11, AC-13, AC-14, ADR-006
