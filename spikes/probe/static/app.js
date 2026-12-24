@@ -8,6 +8,7 @@ const banners = {
 };
 const labels = {
   prompt: 'You', message: 'Agent', tool: 'Tool', question: 'Question', approval: 'Permission', resolved: 'Answered',
+  denied: 'Refused by policy', audit: 'Tool request',
   gate: 'Test gate', command: 'Probe', diagnostic: 'Diagnostics', billing: 'Subscription check', other: 'Update',
 };
 const cards = new Map();
@@ -82,7 +83,7 @@ function card(e) {
   const path = `/runs/${e.run_id}`;
   node.classList.add(e.kind);
   find('.banner').textContent = banners[e.kind];
-  find('h3').textContent = `${e.run_id}, ${e.runner}`;
+  find('h3').textContent = `${e.run_id}, ${e.runner}${e.role ? `, ${e.role} on ${e.unit}` : ''}`;
   const sources = e.kind === 'fake' ? ['SIMULATED', 'CONTROLLED_FAULT'] : ['REAL', 'CONTROLLED_FAULT'];
   find('[name="source"]').append(...sources.map((s) => element('option', s)));
   find('.cancel').onclick = (ev) => busy(ev.target, () => send(`${path}/cancel`));
@@ -189,7 +190,9 @@ $('start').onsubmit = (ev) => {
   ev.preventDefault();
   const runner = selectedRunner();
   if (!runner) { report('Choose a runner.'); return; }
-  busy($('run'), () => send('/runs', { runner: runner.value, prompt: $('prompt').value }));
+  busy($('run'), () => send('/runs', {
+    runner: runner.value, role: $('role').value, unit: $('unit').value, prompt: $('prompt').value,
+  }));
 };
 $('verify').onclick = (ev) => busy(ev.target, () => send('/commands', { type: 'verify_canaries' }));
 

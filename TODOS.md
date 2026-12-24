@@ -171,13 +171,15 @@ Needs: P0-01, P0-02 · Trace: FR-13 to FR-19, AC-03, AC-09, AC-19, ADR-003, ADR-
 ### P0-03 Isolation, credentials and authority
 Needs: P0-04, P0-05 · Trace: FR-02, FR-13, FR-18, FR-22, FR-27, AC-05, AC-12, AC-13, ADR-005, ADR-006, ADR-009
 
+Evidence: [isolation report](spikes/reports/p0-03-isolation.md)
+
 Run every case for both providers. A model declining to try something is not evidence of enforcement.
 
-- [ ] 03.1 Two concurrent implementers in separate worktrees
-- [ ] 03.2 Escapes denied: other worktree, canonical checkout, symlink, shared Git directory, subprocess
-- [ ] 03.3 Refiner, Planner and Reviewer cannot write source, but can do their real work
-- [ ] 03.4 Synthetic credential unreadable; direct push and merge denied
-- [ ] 03.5 Forged identity, expired token, driver-approval endpoint, bad Origin and bad CSRF rejected
+- [x] 03.1 Two concurrent implementers in separate worktrees
+- [x] 03.2 Escapes denied: other worktree, canonical checkout, symlink, shared Git directory, subprocess
+- [x] 03.3 Refiner, Planner and Reviewer cannot write source, but can do their real work
+- [x] 03.4 Synthetic credential unreadable; direct push and merge denied
+- [x] 03.5 Forged identity, expired token, driver-approval endpoint, bad Origin and bad CSRF rejected
 - [ ] 03.6 Release role works only through the tool gateway (closes after P0-07 supplies the merge evidence)
 
 ### P0-06 Issues, dependencies and reconciliation

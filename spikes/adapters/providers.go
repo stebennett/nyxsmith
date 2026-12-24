@@ -11,11 +11,16 @@ import (
 const (
 	codexSettings = `forced_login_method = "chatgpt"
 cli_auth_credentials_store = "keyring"
+approval_policy = "never"
+web_search = "disabled"
+default_permissions = ":read-only"
 
 [features]
 apps = false
 plugins = false
 remote_plugin = false
+multi_agent = false
+goals = false
 `
 	claudeSettings = `{
   "forceLoginMethod": "claudeai",

@@ -22,6 +22,10 @@
         <label id="scenario-row">Fake scenario
           <select id="scenario">{{range .Scenarios}}<option>{{.}}</option>{{end}}</select>
         </label>
+        <label>Role
+          <select id="role"><option value="">None, for sign-in tests</option>{{range .Roles}}<option>{{.}}</option>{{end}}</select>
+        </label>
+        <label>Unit <select id="unit">{{range .Workspaces}}<option>{{.Unit}}</option>{{end}}</select></label>
         <label>Prompt <textarea id="prompt" rows="3" required>Summarise the InRange function.</textarea></label>
         <button id="run">Start run</button>
       </form>
