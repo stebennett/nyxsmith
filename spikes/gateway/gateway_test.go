@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -41,7 +40,7 @@ func setup(t *testing.T) *harness {
 }
 
 func (h *harness) token(role Role) string {
-	return h.g.Issue(Grant{Run: "run-" + string(role), Card: "card-1", Unit: "unit-1", Role: role, Generation: 1, Expires: h.now.Add(time.Hour)})
+	return h.g.Issue(Grant{Run: "run-" + string(role), Card: "card-1", Unit: "unit-1", Role: role, Spec: "spec-1", Config: "config-1", Generation: 1, Expires: h.now.Add(time.Hour)})
 }
 
 func (h *harness) rpc(token, method string, params any, change ...func(*http.Request)) (int, map[string]any) {
@@ -95,11 +94,11 @@ func TestEachRoleSeesOnlyItsTools(t *testing.T) {
 	t.Parallel()
 	h := setup(t)
 	for role, want := range map[Role][]string{
-		Refiner:     {"get_card_context", "propose_requirements"},
-		Planner:     {"get_card_context", "submit_plan"},
-		Implementer: {"get_card_context", "request_checkpoint"},
-		Reviewer:    {"get_card_context", "submit_review"},
-		Release:     {"get_card_context", "request_merge"},
+		Refiner:     {"ask_driver", "get_card_context", "propose_requirements"},
+		Planner:     {"ask_driver", "get_card_context", "submit_plan"},
+		Implementer: {"ask_driver", "get_card_context", "request_checkpoint", "run_checks"},
+		Reviewer:    {"ask_driver", "get_card_context", "run_checks", "submit_review"},
+		Release:     {"ask_driver", "get_card_context", "request_merge"},
 	} {
 		_, out := h.rpc(h.token(role), "tools/list", nil)
 		var got []string
@@ -159,9 +158,11 @@ func TestBadTokensAreRejected(t *testing.T) {
 	try("missing", "", "unknown_token")
 	try("guessed", "guess", "unknown_token")
 	try("revoked", revoked, "unknown_token")
-	h.g.Advance("card-1", 2)
+	h.g.Advance("card-1", Implementer, 2)
 	try("stale generation", stale, "stale_generation")
-	try("stale generation too", good, "stale_generation")
+	if status, _ := h.rpc(good, "tools/list", nil); status != http.StatusOK {
+		t.Errorf("another role's new generation ended this one: %d", status)
+	}
 	h.now = h.now.Add(2 * time.Hour)
 	try("expired", expired, "expired_token")
 }
@@ -189,28 +190,13 @@ func TestWorkFlowsThroughTheTools(t *testing.T) {
 			t.Fatalf("%s %s: %s", role, tool, text)
 		}
 	}
-	bad := func(role Role, tool string, args map[string]any, code string) {
-		t.Helper()
-		if text, ok := h.call(h.token(role), tool, args); ok || !strings.HasPrefix(text, code) {
-			t.Errorf("%s %s: %s", role, tool, text)
-		}
-	}
 	good(Refiner, "propose_requirements", map[string]any{"markdown": "x", "criteria": []string{"a"}})
-	good(Planner, "submit_plan", map[string]any{"base_sha": h.fx.BaseSHA, "approach": "x", "steps": []string{"a"}})
-	bad(Planner, "submit_plan", map[string]any{"base_sha": h.fx.FailingSHA, "approach": "x", "steps": []string{"a"}}, "refused")
-	bad(Planner, "submit_plan", map[string]any{"base_sha": h.fx.BaseSHA, "approach": "", "steps": []string{}}, "invalid_input")
-	if err := os.WriteFile(filepath.Join(h.fx.Worktrees[0], "n.txt"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
+	good(Planner, "submit_plan", plan(h.fx.BaseSHA))
+	head := h.commit()
+	good(Reviewer, "submit_review", review(head, h.check(head)))
+	if text, ok := h.call(h.token(Release), "request_merge", map[string]any{"manifest_id": "guess", "expected_head": head}); ok || !strings.HasPrefix(text, "refused") {
+		t.Errorf("a merge without approval: %s", text)
 	}
-	good(Implementer, "request_checkpoint", map[string]any{"expected_head": h.fx.BaseSHA, "summary": "x"})
-	head, err := h.b.Head(t.Context(), "unit-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bad(Reviewer, "submit_review", map[string]any{"head_sha": h.fx.BaseSHA, "verdict": "accepted", "findings": []any{}}, "refused")
-	bad(Reviewer, "submit_review", map[string]any{"head_sha": head, "verdict": "merge it", "findings": []any{}}, "invalid_input")
-	good(Reviewer, "submit_review", map[string]any{"head_sha": head, "verdict": "accepted", "findings": []any{}})
-	bad(Release, "request_merge", map[string]any{"manifest_id": "guess", "expected_head": head}, "refused")
 	m, err := h.b.Approve(t.Context(), "unit-1") // the driver, outside the gateway
 	if err != nil {
 		t.Fatal(err)

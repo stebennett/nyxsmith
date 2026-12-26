@@ -60,6 +60,8 @@ type quotaReport struct {
 			MeterID     string
 			Label       string
 			UsedPercent *float64
+			Status      string
+			ResetsAt    string
 		}
 	}
 }

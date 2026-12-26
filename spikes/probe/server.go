@@ -56,7 +56,8 @@ type Options struct {
 	Runners     []Runner
 	Fixture     *fixtures.Manifest
 	EvidenceDir string
-	MaxEvents   int // events kept for replay; 0 means the default
+	MaxEvents   int    // events kept for replay; 0 means the default
+	StateDir    string // where runs are kept over a restart
 
 	// These serve runs that have a role.
 	Gateway    *gateway.Gateway
@@ -84,7 +85,11 @@ type Server struct {
 	mu     sync.Mutex
 	closed bool
 	runs   map[string]*run
+	order  []*run // as they were started
 	github githubSignIn
+
+	journal *journal
+	saveErr error
 }
 
 // Listen opens addr, which must be a loopback IP address and port.
@@ -99,16 +104,23 @@ func Listen(addr string) (net.Listener, error) {
 	return net.Listen("tcp", addr)
 }
 
-// New returns a Server. Close must be called to end its agents.
-func New(o Options) *Server {
+// New returns a Server with the runs of an earlier one. Close must be called to end its agents.
+func New(o Options) (*Server, error) {
 	if o.MaxEvents == 0 {
 		o.MaxEvents = defaultEvents
 	}
 	s := &Server{options: o, key: rand.Text(), cookie: rand.Text(), csrf: rand.Text(),
 		redact: evidence.NewRedactor(), events: newEventLog(o.MaxEvents), mux: http.NewServeMux(), runs: map[string]*run{}}
+	var err error
+	if s.journal, err = openJournal(o.StateDir); err != nil {
+		return nil, err
+	}
+	if err := s.restore(); err != nil {
+		return nil, errors.Join(err, s.journal.lock.Close())
+	}
 	s.ctx, s.stop = context.WithCancel(context.Background())
 	s.routes()
-	return s
+	return s, nil
 }
 
 // StartURL returns the link that opens the probe in the driver's browser. Any
@@ -131,6 +143,7 @@ func (s *Server) Close() {
 		c.Close()
 	}
 	s.work.Wait()
+	_ = s.journal.lock.Close() // nothing is written after this
 }
 
 func equal(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
@@ -296,10 +309,12 @@ func (s *Server) getRunners(w http.ResponseWriter, r *http.Request) {
 		Kind    adapters.Kind `json:"kind"`
 		Blocked string        `json:"blocked,omitempty"`
 		adapters.Status
+		Capabilities *adapters.Capabilities `json:"capabilities,omitempty"`
 	}
 	views := []runnerView{}
 	for _, runner := range s.options.Runners {
-		views = append(views, runnerView{runner.Name, runner.Kind, runner.Blocked, s.status(r.Context(), runner)})
+		st, caps := s.inspect(r.Context(), runner)
+		views = append(views, runnerView{runner.Name, runner.Kind, runner.Blocked, st, caps})
 	}
 	reply(w, http.StatusOK, map[string]any{"runners": views})
 }
@@ -412,10 +427,10 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return
 			}
-			if _, err := fmt.Fprintf(w, "id: %d\ndata: %s\n\n", e.Seq, b); err != nil {
+			if _, err := fmt.Fprintf(w, "id: %d\ndata: %s\n\n", e.Sequence, b); err != nil {
 				return
 			}
-			cursor = e.Seq
+			cursor = e.Sequence
 		}
 		if err := out.Flush(); err != nil {
 			return

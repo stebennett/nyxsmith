@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"syscall"
 	"time"
 
@@ -75,7 +77,11 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	runners := []probe.Runner{{Config: adapters.Config{Name: "scripted", Kind: adapters.Fake, SignInMethod: "fake-login",
+	// The fake runs no commands for a model, so a role changes nothing for it.
+	unlimited := func(cfg adapters.Config, _ gateway.Role, _ isolation.Workspace) (adapters.Config, error) {
+		return cfg, nil
+	}
+	runners := []probe.Runner{{Limit: unlimited, Config: adapters.Config{Name: "scripted", Kind: adapters.Fake, SignInMethod: "fake-login",
 		Command: []string{self, fakeAgentArg, filepath.Join(*dir, "fake-agent")}}}}
 	runners = append(runners, realRunner("codex", adapters.Codex, *runtimes, *profiles),
 		realRunner("codex-commands", adapters.CodexCommands, *runtimes, *profiles),
@@ -110,8 +116,20 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	var p *probe.Server
 	git := broker.ForFixture(fixture)
 	tools := gateway.New(toolLn.Addr().String(), git, time.Now, func(e gateway.Entry) { p.Audited(e) })
-	p = probe.New(probe.Options{Addr: ln.Addr().String(), Fixture: fixture, EvidenceDir: evidenceDir, Runners: runners,
-		Gateway: tools, Broker: git, Workspaces: workspaces, GitHub: github})
+	if runtime.GOOS == "darwin" { // the sandbox for checks needs macOS
+		tools.Checks = map[string]gateway.Check{"tests": func(ctx context.Context, unit string) (int, string, error) {
+			i := slices.IndexFunc(workspaces, func(w isolation.Workspace) bool { return w.Unit == unit })
+			if i < 0 {
+				return 0, "", fmt.Errorf("unknown unit %q", unit)
+			}
+			return isolation.Tests(ctx, workspaces[i], []string{ln.Addr().String(), toolLn.Addr().String()})
+		}}
+	}
+	p, err = probe.New(probe.Options{Addr: ln.Addr().String(), Fixture: fixture, EvidenceDir: evidenceDir, Runners: runners,
+		Gateway: tools, Broker: git, Workspaces: workspaces, GitHub: github, StateDir: filepath.Join(*dir, "state")})
+	if err != nil {
+		return err
+	}
 	srv := &http.Server{Handler: p, ReadHeaderTimeout: 5 * time.Second}
 	toolSrv := &http.Server{Handler: tools, ReadHeaderTimeout: 5 * time.Second}
 	serveErr := make(chan error, 2)

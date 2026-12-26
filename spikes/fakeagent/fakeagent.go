@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,13 +32,14 @@ const InertToken = "nyx-inert-" + "00112233445566778899aabbccddeeff"
 
 // Scenarios lists the names a prompt may select, in display order.
 var Scenarios = []string{
-	"summary", "question", "choices", "permission", "long", "secret", "thought", "duplicate", "stray",
-	"rate-limit", "auth-lost", "flood", "malformed", "oversized", "crash", "hang", "detach", "detach-hang", "detach-crash",
+	"summary", "call", "call-hang", "question", "choices", "permission", "long", "secret", "thought", "duplicate", "stray",
+	"rate-limit", "limit-without-reset", "overloaded", "auth-lost", "flood", "ask-flood", "huge-text", "malformed", "oversized", "crash", "hang", "detach", "detach-hang", "detach-crash",
 }
 
 const (
 	codeAuthRequired = -32000
 	codeLimit        = -32003
+	codeOverloaded   = -32004
 	codeParams       = -32602
 	codeMethod       = -32601
 )
@@ -74,6 +76,13 @@ type agent struct {
 	nextID  int
 	waiting map[string]chan json.RawMessage // replies to our requests, by ID
 	cancels map[string]chan struct{}        // running turns, by session
+	tools   toolServer
+}
+
+// toolServer is the MCP server that the client gave the session.
+type toolServer struct {
+	URL     string
+	Headers []struct{ Name, Value string }
 }
 
 // Run serves one client until in closes. Sign-in state and sessions are kept in
@@ -151,18 +160,26 @@ func (a *agent) handle(id json.RawMessage, method string, params json.RawMessage
 		ConfigID  string `json:"configId"`
 		Value     string `json:"value"`
 		Prompt    []struct{ Text string }
+		Servers   []toolServer `json:"mcpServers"`
 	}
 	_ = json.Unmarshal(params, &p) // absent fields are checked below
 	switch method {
 	case "initialize":
+		capabilities := object{
+			"loadSession": false, "auth": object{"status": object{}, "logout": object{}}, "mcpCapabilities": object{"http": true},
+			"sessionCapabilities": object{"resume": object{}, "systemPrompt": object{}},
+		}
+		if _, ok := a.report("quota.json"); ok {
+			capabilities["quota"] = object{}
+		}
+		if _, bare := a.report("bare"); bare { // supports nothing optional, and says something new
+			capabilities = object{"quota": "sometimes", "telepathy": object{}}
+		}
 		a.reply(id, object{
-			"protocolVersion": 1,
-			"agentInfo":       object{"name": Name, "title": "Fake runtime", "version": Version},
-			"agentCapabilities": object{
-				"loadSession": false, "auth": object{"status": object{}},
-				"sessionCapabilities": object{"resume": object{}},
-			},
-			"authMethods": []object{{"id": "fake-login", "name": "Fake sign-in"}},
+			"protocolVersion":   1,
+			"agentInfo":         object{"name": Name, "title": "Fake runtime", "version": Version},
+			"agentCapabilities": capabilities,
+			"authMethods":       []object{{"id": "fake-login", "name": "Fake sign-in"}},
 		})
 	case "auth/status":
 		if _, slow := a.report("slow-status"); slow && a.statusCalls < 2 {
@@ -217,10 +234,25 @@ func (a *agent) handle(id json.RawMessage, method string, params json.RawMessage
 		case "ignored":
 			a.reply(id, object{"configOptions": []object{{"id": p.ConfigID, "currentValue": "auto"}}})
 		default:
-			a.reply(id, object{"configOptions": []object{{"id": p.ConfigID, "currentValue": p.Value}}})
+			options := settings()
+			known := false
+			for _, o := range options {
+				if o["id"] == p.ConfigID {
+					o["currentValue"], known = p.Value, true
+				}
+			}
+			if !known {
+				options = append(options, object{"id": p.ConfigID, "currentValue": p.Value})
+			}
+			a.reply(id, object{"configOptions": options})
 		}
 	case "session/new", "session/resume":
 		a.opened = true
+		if len(p.Servers) > 0 {
+			a.mu.Lock()
+			a.tools = p.Servers[0]
+			a.mu.Unlock()
+		}
 		if err := os.WriteFile(filepath.Join(a.stateDir, filepath.Base(method)+".json"), params, 0o600); err != nil {
 			a.fail(id, codeParams, err.Error(), nil)
 			return
@@ -296,7 +328,26 @@ func (a *agent) openSession(id json.RawMessage, method, session string) {
 		a.fail(id, codeParams, err.Error(), nil)
 		return
 	}
-	a.reply(id, object{"sessionId": session})
+	reply := object{"sessionId": session, "configOptions": settings()}
+	if _, bare := a.report("bare"); bare {
+		delete(reply, "configOptions")
+	}
+	a.reply(id, reply)
+}
+
+// settings lists the session settings and their first values.
+func settings() []object {
+	choice := func(id, category string, values ...string) object {
+		options := []object{}
+		for _, v := range values {
+			options = append(options, object{"value": v, "name": strings.ToUpper(v)})
+		}
+		return object{"id": id, "category": category, "type": "select", "currentValue": values[0], "options": options}
+	}
+	mode := choice("mode", "mode", "ask", "auto")
+	// The Codex adapter lists its modes in groups, like this.
+	mode["options"] = []object{{"group": "standard", "name": "Standard", "options": mode["options"]}}
+	return []object{choice("model", "model", "tiny", "large"), choice("effort", "thought_level", "low", "high"), mode}
 }
 
 // ask sends a request to the client and waits for its result or a cancel.
@@ -364,6 +415,53 @@ func (a *agent) turn(id json.RawMessage, session, prompt string, cancel <-chan s
 	}
 }
 
+// callTools calls the harness tool on each line of a prompt that is a JSON
+// object with a tool and its arguments. "$HEAD" stands for the unit's commit.
+func (a *agent) callTools(session, prompt string) {
+	context := a.callTool(`{"name":"get_card_context","arguments":{}}`)
+	var card struct {
+		Head string `json:"head_sha"`
+	}
+	_ = json.Unmarshal([]byte(context), &card) // the calls then fail, and say so
+	for line := range strings.Lines(prompt) {
+		var call struct {
+			Tool      string          `json:"tool"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		if json.Unmarshal([]byte(line), &call) != nil {
+			continue
+		}
+		params, _ := json.Marshal(object{"name": call.Tool, "arguments": call.Arguments}) // valid JSON always encodes
+		a.say(session, call.Tool+": "+a.callTool(strings.ReplaceAll(string(params), "$HEAD", card.Head))+"\n")
+	}
+}
+
+func (a *agent) callTool(params string) string {
+	a.mu.Lock()
+	server := a.tools
+	a.mu.Unlock()
+	req, err := http.NewRequest(http.MethodPost, server.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+params+`}`))
+	if err != nil {
+		return err.Error()
+	}
+	for _, h := range server.Headers {
+		req.Header.Set(h.Name, h.Value)
+	}
+	client := http.Client{Timeout: time.Minute}
+	res, err := client.Do(req)
+	if err != nil {
+		return "no answer"
+	}
+	defer res.Body.Close()
+	var out struct {
+		Result struct{ Content []struct{ Text string } }
+	}
+	if json.NewDecoder(res.Body).Decode(&out) != nil || len(out.Result.Content) == 0 {
+		return res.Status
+	}
+	return out.Result.Content[0].Text
+}
+
 func (a *agent) play(session, prompt string, cancel <-chan struct{}) (string, *rpcError) {
 	past, err := a.history(session)
 	if err == nil {
@@ -373,8 +471,8 @@ func (a *agent) play(session, prompt string, cancel <-chan struct{}) (string, *r
 		return "", &rpcError{Code: codeParams, Message: err.Error()}
 	}
 	scenario := "summary"
-	if m := scenarioPattern.FindStringSubmatch(prompt); m != nil {
-		scenario = m[1]
+	if all := scenarioPattern.FindAllStringSubmatch(prompt, -1); all != nil {
+		scenario = all[len(all)-1][1] // a rebuilt prompt repeats earlier ones first
 	}
 	switch scenario {
 	case "summary":
@@ -383,6 +481,11 @@ func (a *agent) play(session, prompt string, cancel <-chan struct{}) (string, *r
 		a.say(session, "that a number is in a range.")
 		if len(past) > 0 {
 			a.say(session, " You asked before: "+past[len(past)-1])
+		}
+	case "call", "call-hang":
+		a.callTools(session, prompt)
+		if scenario == "call-hang" {
+			select {} // the turn never ends
 		}
 	case "question":
 		res, ok := a.ask("elicitation/create", object{
@@ -451,6 +554,19 @@ func (a *agent) play(session, prompt string, cancel <-chan struct{}) (string, *r
 		a.say(session, "text for this session")
 	case "rate-limit", "flood":
 		return "", &rpcError{codeLimit, "Usage limit reached", object{"resetsAt": "2026-01-01T05:00:00Z"}}
+	case "limit-without-reset":
+		return "", &rpcError{Code: codeLimit, Message: "Usage limit reached"}
+	case "overloaded":
+		return "", &rpcError{Code: codeOverloaded, Message: "Too busy"}
+	case "ask-flood":
+		for i := range 100 {
+			a.send(message{ID: json.RawMessage(strconv.Itoa(1000 + i)), Method: "session/request_permission",
+				Params: json.RawMessage(`{"sessionId":` + strconv.Quote(session) + `,"toolCall":{"title":"Write"},"options":[]}`)})
+		}
+		<-cancel
+		return "cancelled", nil
+	case "huge-text":
+		a.say(session, strings.Repeat("é", 400<<10))
 	case "auth-lost":
 		if err := os.Remove(a.signInFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", &rpcError{Code: codeParams, Message: err.Error()}

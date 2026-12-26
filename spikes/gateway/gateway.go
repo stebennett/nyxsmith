@@ -1,6 +1,6 @@
 // Package gateway gives an agent the few harness tools that its role allows. It
 // is a Model Context Protocol (MCP) server on its own loopback address, apart
-// from the driver's page. This is the candidate contract for P0-04.
+// from the driver's page.
 package gateway
 
 import (
@@ -41,6 +41,7 @@ var Roles = []Role{Refiner, Planner, Implementer, Reviewer, Release}
 // Grant is the identity behind a token. Agents cannot state or change it.
 type Grant struct {
 	Run, Card, Unit string
+	Spec, Config    string // the approved versions that the run works from
 	Role            Role
 	Generation      int
 	Expires         time.Time
@@ -57,10 +58,14 @@ type Entry struct {
 
 // Outcome is a validated result from an agent.
 type Outcome struct {
-	Run, Card, Unit string
-	Role            Role
-	Tool            string
-	Input           json.RawMessage
+	ID         string          `json:"id"`
+	Run        string          `json:"run"`
+	Card       string          `json:"card"`
+	Unit       string          `json:"unit"`
+	Role       Role            `json:"role"`
+	Generation int             `json:"generation"`
+	Tool       string          `json:"tool"`
+	Input      json.RawMessage `json:"input"`
 }
 
 // Gateway serves the tools.
@@ -70,17 +75,27 @@ type Gateway struct {
 	now     func() time.Time
 	onAudit func(Entry)
 
-	mu         sync.Mutex
-	grants     map[string]Grant
-	generation map[string]int // current generation by card
-	audit      []Entry
-	outcomes   []Outcome
+	// Checks are the project's checks by name. Save must keep the state before a
+	// tool call that changed it succeeds. Both are set before the first request.
+	Checks map[string]Check
+	Save   func(State) error
+
+	results sync.Mutex // one result at a time, so that a repeat finds the first
+
+	mu      sync.Mutex
+	grants  map[string]Grant
+	audit   []Entry
+	state   State
+	repairs map[string]int // rejected calls by attempt
+	used    map[string]int // checks run by attempt
 }
 
 // New returns a gateway for a listener at addr. It calls onAudit, if set, for
 // each audited request.
 func New(addr string, b *broker.Broker, now func() time.Time, onAudit func(Entry)) *Gateway {
-	return &Gateway{addr: addr, broker: b, now: now, onAudit: onAudit, grants: map[string]Grant{}, generation: map[string]int{}}
+	g := &Gateway{addr: addr, broker: b, now: now, onAudit: onAudit, grants: map[string]Grant{}, repairs: map[string]int{}, used: map[string]int{}}
+	g.Restore(State{})
+	return g
 }
 
 // URL is the address that agents use.
@@ -92,7 +107,8 @@ func (g *Gateway) Issue(grant Grant) string {
 	defer g.mu.Unlock()
 	token := rand.Text()
 	g.grants[token] = grant
-	g.generation[grant.Card] = max(g.generation[grant.Card], grant.Generation)
+	key := generationKey(grant.Card, grant.Role)
+	g.state.Generations[key] = max(g.state.Generations[key], grant.Generation)
 	return token
 }
 
@@ -107,11 +123,12 @@ func (g *Gateway) Revoke(run string) {
 	}
 }
 
-// Advance makes tokens of a card's earlier generations stale.
-func (g *Gateway) Advance(card string, generation int) {
+// Advance makes tokens of earlier generations of a card's role stale.
+func (g *Gateway) Advance(card string, role Role, generation int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.generation[card] = max(g.generation[card], generation)
+	key := generationKey(card, role)
+	g.state.Generations[key] = max(g.state.Generations[key], generation)
 }
 
 // Audit returns the audited requests in order.
@@ -125,13 +142,15 @@ func (g *Gateway) Audit() []Entry {
 func (g *Gateway) Outcomes() []Outcome {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return slices.Clone(g.outcomes)
+	return slices.Clone(g.state.Outcomes)
 }
 
 func (g *Gateway) record(grant Grant, tool, reason string) {
 	e := Entry{Run: grant.Run, Role: grant.Role, Tool: tool, Allowed: reason == "", Reason: reason}
 	g.mu.Lock()
-	g.audit = append(g.audit, e)
+	if g.audit = append(g.audit, e); len(g.audit) > maxAudit {
+		g.audit = slices.Clone(g.audit[1:])
+	}
 	g.mu.Unlock()
 	if g.onAudit != nil {
 		g.onAudit(e)
@@ -148,7 +167,7 @@ func (g *Gateway) identify(token string) (Grant, string) {
 		return Grant{}, "unknown_token"
 	case !g.now().Before(grant.Expires):
 		return grant, "expired_token"
-	case grant.Generation != g.generation[grant.Card]:
+	case grant.Generation != g.state.Generations[generationKey(grant.Card, grant.Role)]:
 		return grant, "stale_generation"
 	}
 	return grant, ""
@@ -245,11 +264,39 @@ func (g *Gateway) run(ctx context.Context, grant Grant, name string, args json.R
 	if len(args) == 0 {
 		args = json.RawMessage("{}")
 	}
-	text, err := tools[i].run(ctx, g, grant, args)
-	if err == nil && tools[i].outcome {
+	t := tools[i]
+	if !t.changes {
+		return t.run(ctx, g, grant, args)
+	}
+	if t.outcome {
+		g.results.Lock()
+		defer g.results.Unlock()
+	}
+	g.mu.Lock()
+	_, waiting := g.state.Questions[grant.Run]
+	repairs, earlier := g.repairs[attempt(grant)], g.result(grant.Run)
+	g.mu.Unlock()
+	switch {
+	case waiting:
+		return "", toolError{"waiting_for_driver", "end your turn; the driver has not answered your question"}
+	case earlier != nil && earlier.Tool == name && same(earlier.Input, args):
+		return "accepted as " + earlier.ID, nil // the agent did not see the first answer
+	case earlier != nil:
+		return "", toolError{"already_submitted", "this run's result is " + earlier.ID + " and cannot change"}
+	case repairs >= maxRepairs:
+		return "", toolError{"repair_limit", "too many rejected calls; end your turn, and the driver will look at this run"}
+	}
+	text, err := t.run(ctx, g, grant, args)
+	if err == nil && t.outcome {
+		var kept string
+		kept, err = g.keep(grant, name, args)
+		text = cmp.Or(text, kept)
+	}
+	var rejected toolError
+	if errors.As(err, &rejected) || errors.Is(err, broker.ErrRefused) {
 		g.mu.Lock()
-		g.outcomes = append(g.outcomes, Outcome{grant.Run, grant.Card, grant.Unit, grant.Role, name, args})
+		g.repairs[attempt(grant)]++
 		g.mu.Unlock()
 	}
-	return cmp.Or(text, "accepted"), err
+	return text, err
 }

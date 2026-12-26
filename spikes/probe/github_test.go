@@ -86,8 +86,8 @@ func TestGitHubSignInOnThePage(t *testing.T) {
 	}
 	events, _ := h.probe.events.after(0)
 	for _, e := range events {
-		if strings.Contains(e.Text, "ABCD-1234") || strings.Contains(e.Text, "octo") {
-			t.Errorf("the log shows %q", e.Text)
+		if strings.Contains(e.Payload.Text, "ABCD-1234") || strings.Contains(e.Payload.Text, "octo") {
+			t.Errorf("the log shows %q", e.Payload.Text)
 		}
 	}
 }

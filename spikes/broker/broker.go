@@ -91,6 +91,19 @@ func (b *Broker) Head(ctx context.Context, name string) (string, error) {
 	return u.git(ctx, "rev-parse", "--verify", u.branch)
 }
 
+// Clean returns a unit's head, and whether its worktree has no other changes.
+func (b *Broker) Clean(ctx context.Context, name string) (head string, clean bool, err error) {
+	u, err := b.unit(name)
+	if err != nil {
+		return "", false, err
+	}
+	if head, err = b.Head(ctx, name); err != nil {
+		return "", false, err
+	}
+	changes, err := u.git(ctx, "status", "--porcelain", "--untracked-files=all")
+	return head, changes == "", err
+}
+
 // Checkpoint commits everything in a unit's worktree and pushes its branch. It
 // refuses if the unit is not at expectedHead. If the push fails it still returns
 // the new commit, which stays in the unit until Reconcile or a later push.
