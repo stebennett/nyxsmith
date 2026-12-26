@@ -8,7 +8,7 @@ const banners = {
 };
 const labels = {
   prompt: 'You', message: 'Agent', tool: 'Tool', question: 'Question', approval: 'Permission', resolved: 'Answered',
-  denied: 'Refused by policy', audit: 'Tool request',
+  denied: 'Refused by policy', outcome: 'Accepted result', recovered: 'Recovery', audit: 'Tool request',
   gate: 'Test gate', command: 'Probe', diagnostic: 'Diagnostics', billing: 'Subscription check', other: 'Update',
 };
 const cards = new Map();
@@ -67,6 +67,11 @@ async function loadRunners() {
       });
       row.append(button);
     }
+    if (r.capabilities) {
+      const details = element('details', '');
+      details.append(element('summary', `What ${r.name} offers`), element('p', capabilityText(r.capabilities)));
+      row.append(details);
+    }
     return row;
   });
   $('runners').replaceChildren(element('legend', 'Runner'), ...rows);
@@ -98,15 +103,25 @@ async function loadGitHub() {
 const selectedRunner = () => document.querySelector('input[name="runner"]:checked');
 const showScenario = () => { $('scenario-row').hidden = selectedRunner()?.dataset.kind !== 'fake'; };
 
+// capabilityText lists what a runner offers, with every gap and unknown named.
+function capabilityText(c) {
+  const by = (support) => Object.keys(c.features).filter((f) => c.features[f] === support).sort().join(', ') || 'none';
+  const parts = [`${c.agent}, ACP version ${c.protocol}`, `Supported: ${by('supported')}`, `Unsupported: ${by('unsupported')}`,
+    `The agent does not say: ${by('unknown')}`];
+  if (c.unrecognised) parts.push(`Not known to nyxsmith: ${c.unrecognised.join(', ')}`);
+  return parts.join('. ');
+}
+
 function card(e) {
   if (cards.has(e.run_id)) return cards.get(e.run_id);
   const node = $('run-card').content.firstElementChild.cloneNode(true);
+  const { runner, source, role, unit } = e.payload;
   const find = (selector) => node.querySelector(selector);
   const path = `/runs/${e.run_id}`;
-  node.classList.add(e.kind);
-  find('.banner').textContent = banners[e.kind];
-  find('h3').textContent = `${e.run_id}, ${e.runner}${e.role ? `, ${e.role} on ${e.unit}` : ''}`;
-  const sources = e.kind === 'fake' ? ['SIMULATED', 'CONTROLLED_FAULT'] : ['REAL', 'CONTROLLED_FAULT'];
+  node.classList.add(source);
+  find('.banner').textContent = banners[source];
+  find('h3').textContent = `${e.run_id}, ${runner}${role ? `, ${role} on ${unit}` : ''}`;
+  const sources = source === 'fake' ? ['SIMULATED', 'CONTROLLED_FAULT'] : ['REAL', 'CONTROLLED_FAULT'];
   find('[name="source"]').append(...sources.map((s) => element('option', s)));
   find('.cancel').onclick = (ev) => busy(ev.target, () => send(`${path}/cancel`));
   find('.end').onclick = (ev) => busy(ev.target, () => send(`${path}/close`));
@@ -170,12 +185,14 @@ function showRequest(c, request) {
 
 function showRun(e) {
   const c = card(e);
-  const run = e.run;
+  const { run } = e.payload;
   const details = [`State: ${run.state}`, `turns: ${run.turns}`];
   if (run.stop_reason) details.push(`result: ${run.stop_reason}`);
   if (run.cancelled) details.push(`cancel: ${run.cancelled}`);
+  if (run.result) details.push(`accepted: ${run.result.id} from ${run.result.tool}`);
   if (run.error) details.push(`problem: ${run.error}`);
-  if (run.resets_at) details.push(`resets: ${run.resets_at}`);
+  if (run.reason) details.push(`cause: ${run.reason}`);
+  if (run.reason === 'limit') details.push(`resets: ${run.resets_at || 'unknown'}`);
   c.find('.state').textContent = details.join('; ');
   c.find('.cancel').disabled = !['running', 'waiting'].includes(run.state);
   c.find('.end').disabled = run.state !== 'ready';
@@ -187,22 +204,22 @@ function showRun(e) {
 }
 
 function showEvent(e) {
-  if (e.type === 'resync') {
+  if (e.kind === 'resync') {
     cards.clear();
     $('runs').replaceChildren();
     $('commands').replaceChildren(element('li', 'Older events are no longer available.'));
     return;
   }
-  if (e.type === 'run') { showRun(e); return; }
-  if (!e.run_id) { $('commands').prepend(element('li', e.text)); return; }
+  if (e.kind === 'run') { showRun(e); return; }
+  if (!e.run_id) { $('commands').prepend(element('li', e.payload.text)); return; }
   const c = card(e);
   const log = c.find('.log');
-  if (e.type === 'message' && c.lastType === 'message') {
-    log.lastElementChild.append(e.text); // the next part of the same message
+  if (e.kind === 'message' && c.lastType === 'message') {
+    log.lastElementChild.append(e.payload.text); // the next part of the same message
   } else {
-    log.append(element('p', `${labels[e.type] ?? e.type}: ${e.text ?? ''}`));
+    log.append(element('p', `${labels[e.kind] ?? e.kind}: ${e.payload.text ?? ''}`));
   }
-  c.lastType = e.type;
+  c.lastType = e.kind;
   log.scrollTop = log.scrollHeight;
 }
 

@@ -25,10 +25,27 @@ type Call struct {
 // Server gives the calls in order, one per request, and then ends the turn.
 type Server struct {
 	Calls []Call
+	// Failure is sent instead of an answer once the calls are done.
+	Failure *Failure
 
 	mu      sync.Mutex
+	seen    []string
 	results []string
 	tools   []string
+}
+
+// Failure is an error answer in the provider's own form.
+type Failure struct {
+	Status int
+	Header map[string]string
+	Body   string
+}
+
+// Requests returns the raw requests that offered the model tools.
+func (s *Server) Requests() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.seen)
 }
 
 // Results returns what the agent reported for each call.
@@ -103,6 +120,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil || r.Method != http.MethodPost || json.Unmarshal(raw, &b) != nil {
 		http.Error(w, "{}", http.StatusNotFound)
 		return
+	}
+	if len(b.Tools) > 0 {
+		s.mu.Lock()
+		s.seen = append(s.seen, string(raw))
+		s.mu.Unlock()
+		if s.Failure != nil && len(b.outputs()) >= len(s.Calls) {
+			for name, value := range s.Failure.Header {
+				w.Header().Set(name, value)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(s.Failure.Status)
+			_, _ = io.WriteString(w, s.Failure.Body) // fails only if the agent has gone
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	send := func(kind string, v map[string]any) {

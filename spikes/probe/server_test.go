@@ -53,15 +53,27 @@ type harness struct {
 }
 
 type view struct {
-	Seq    int64
-	RunID  string `json:"run_id"`
+	Schema    int    `json:"schema_version"`
+	RunID     string `json:"run_id"`
+	AttemptID string `json:"attempt_id"`
+	Seq       int64  `json:"sequence"`
+	Type      string `json:"kind"`
+	Timestamp time.Time
+	Payload   `json:"payload"`
+}
+
+type Payload struct {
 	Runner string
-	Kind   string
-	Type   string
+	Source string
+	Role   string
+	Unit   string
 	Text   string
 	Run    *struct {
 		State    string
 		Error    string
+		Reason   string
+		Resume   bool `json:"can_resume"`
+		Result   *struct{ ID, Tool string }
 		ResetsAt string `json:"resets_at"`
 		Stop     string `json:"stop_reason"`
 		Turns    int
@@ -109,13 +121,16 @@ func newHarness(t *testing.T, maxEvents int) *harness {
 		return cfg, nil
 	}
 	seen := func(cfg adapters.Config) { h.used <- cfg }
-	h.probe = New(Options{Addr: h.host, Gateway: h.tools, Broker: h.broker, Workspaces: work, onLaunch: seen, Fixture: fx, EvidenceDir: h.evid, MaxEvents: maxEvents, Runners: []Runner{
+	h.probe, err = New(Options{Addr: h.host, StateDir: filepath.Join(dir, "state"), Gateway: h.tools, Broker: h.broker, Workspaces: work, onLaunch: seen, Fixture: fx, EvidenceDir: h.evid, MaxEvents: maxEvents, Runners: []Runner{
 		{Config: adapters.Config{Name: "fake", Kind: adapters.Fake, SignInMethod: "fake-login",
 			Command: []string{os.Args[0], "fake-agent", h.agent}}, Limit: limit},
 		{Config: adapters.Config{Name: "billed", Kind: adapters.Fake, SignInMethod: "fake-login", Policy: adapters.CodexSubscription,
 			Command: []string{os.Args[0], "fake-agent", h.agent}}},
 		{Config: adapters.Config{Name: "codex", Kind: adapters.Real}, Blocked: "not set up"},
 	}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	srv := &httptest.Server{Listener: ln, Config: &http.Server{Handler: h.probe}}
 	srv.Start()
 	t.Cleanup(func() { srv.CloseClientConnections(); h.probe.Close(); srv.Close() })
@@ -349,7 +364,7 @@ func TestRunStreamsAndTakesASecondTurn(t *testing.T) {
 	id := h.start("Summarise InRange")
 	first := h.until("ready")
 	for _, e := range first {
-		if e.RunID != "" && e.Kind != "fake" {
+		if e.RunID != "" && e.Source != "fake" {
 			t.Errorf("event is not marked as fake: %+v", e)
 		}
 	}

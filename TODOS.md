@@ -160,15 +160,17 @@ Evidence: [GitHub connection report](spikes/reports/p0-05-github.md). Ticked aga
 ### P0-04 Runner and structured tool contract
 Needs: P0-01, P0-02 · Trace: FR-13 to FR-19, AC-03, AC-09, AC-19, ADR-003, ADR-009, spec §8
 
-- [ ] 04.1 Capability negotiation and two isolated sessions
-- [ ] 04.2 Ordered event stream and schema-validated plan and review results
-- [ ] 04.3 Question and permission requests: answer, deny, cancel
-- [ ] 04.4 Invalid, duplicate, stale, malformed and oversized input all bounded and rejected
-- [ ] 04.5 Browser disconnect, probe restart, and cancellation with a child process
-- [ ] 04.6 Limit, reset and auth-required signals normalised; unknown shown as unknown
-- [ ] Each capability in spec §8.1 recorded as supported, unsupported or unknown for each provider
-- [ ] Scoped tool list proven through a local MCP server, or the typed bridge chosen instead (spec §8.3)
-- [ ] Choose ACP or the native adapter for each provider; a Claude sidecar only if proven necessary
+Evidence: [runner contract report](spikes/reports/p0-04-runner-contract.md)
+
+- [x] 04.1 Capability negotiation and two isolated sessions
+- [x] 04.2 Ordered event stream and schema-validated plan and review results
+- [x] 04.3 Question and permission requests: answer, deny, cancel
+- [x] 04.4 Invalid, duplicate, stale, malformed and oversized input all bounded and rejected
+- [x] 04.5 Browser disconnect, probe restart, and cancellation with a child process
+- [x] 04.6 Limit, reset and auth-required signals normalised; unknown shown as unknown
+- [x] Each capability in spec §8.1 recorded as supported, unsupported or unknown for each provider
+- [x] Scoped tool list proven through a local MCP server, or the typed bridge chosen instead (spec §8.3)
+- [x] Choose ACP or the native adapter for each provider; a Claude sidecar only if proven necessary
 
 ### P0-03 Isolation, credentials and authority
 Needs: P0-04, P0-05 · Trace: FR-02, FR-13, FR-18, FR-22, FR-27, AC-05, AC-12, AC-13, ADR-005, ADR-006, ADR-009

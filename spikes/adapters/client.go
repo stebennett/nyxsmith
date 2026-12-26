@@ -27,6 +27,7 @@ const startTimeout = 20 * time.Second
 const (
 	codeAuthRequired  = -32000
 	codeLimit         = -32003
+	codeOverloaded    = -32004
 	codeInvalidParams = -32602
 	codeNoMethod      = -32601
 )
@@ -63,6 +64,11 @@ type Config struct {
 	DenyApprovals bool
 	// Tools are the harness's own tool servers for each session.
 	Tools []ToolServer
+	// Instructions are added to the agent's own system prompt. Repository
+	// settings are not loaded, so the harness passes project instructions here.
+	Instructions string
+	// OnProcesses is told whenever the agent has started another process.
+	OnProcesses func([]Process)
 }
 
 // ToolServer is an MCP server that an agent reaches over HTTP.
@@ -131,8 +137,15 @@ type Status struct {
 var (
 	ErrAuthRequired = errors.New("sign-in required")
 	ErrLimit        = errors.New("usage limit reached")
+	ErrOverloaded   = errors.New("the provider is too busy")
 	ErrProtocol     = errors.New("agent broke the protocol")
 	ErrExited       = errors.New("agent process exited")
+	ErrUnsupported  = errors.New("the agent does not support this")
+)
+
+const (
+	maxRequests = 16       // open questions and permission requests
+	maxText     = 64 << 10 // bytes of one event
 )
 
 // Error is a failure that the agent reported.
@@ -140,21 +153,26 @@ type Error struct {
 	Code     int
 	Message  string
 	ResetsAt string // when a usage limit resets, if the agent said so
+	busy     bool   // the data blames the provider; neither pinned adapter uses codeOverloaded for that
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("agent error %d: %s", e.Code, e.Message) }
 
-// Is matches the error to ErrAuthRequired or ErrLimit by its code.
+// Is matches the error to ErrAuthRequired, ErrLimit or ErrOverloaded by its code.
 func (e *Error) Is(target error) bool {
-	return target == ErrAuthRequired && e.Code == codeAuthRequired || target == ErrLimit && e.Code == codeLimit
+	return target == ErrAuthRequired && e.Code == codeAuthRequired || target == ErrLimit && e.Code == codeLimit ||
+		target == ErrOverloaded && (e.Code == codeOverloaded || e.busy)
 }
 
 func classify(e *rpcError) error {
 	var data struct {
-		ResetsAt string `json:"resetsAt"`
+		ResetsAt       string
+		ErrorKind      string          // Claude
+		CodexErrorInfo json.RawMessage // a name, or an object
 	}
 	_ = json.Unmarshal(e.Data, &data) // the data is optional and has no fixed form
-	return &Error{Code: e.Code, Message: e.Message, ResetsAt: data.ResetsAt}
+	busy := slices.Contains([]string{"overloaded", "server_error", "rate_limit"}, data.ErrorKind) || string(data.CodexErrorInfo) == `"serverOverloaded"`
+	return &Error{Code: e.Code, Message: e.Message, ResetsAt: data.ResetsAt, busy: busy}
 }
 
 type pendingRequest struct {
@@ -166,15 +184,13 @@ type pendingRequest struct {
 
 // Client is a connection to one agent process with at most one session.
 type Client struct {
-	cfg    Config
-	dir    string
-	sink   func(Event)
-	conn   *conn
-	agent  string
-	status bool // the agent supports auth/status
-	resume bool // the agent supports session/resume
+	cfg  Config
+	dir  string
+	sink func(Event)
+	conn *conn
 
 	mu       sync.Mutex
+	caps     Capabilities // only the settings change once the agent has started
 	session  string
 	requests map[string]pendingRequest
 	nextReq  int
@@ -196,7 +212,7 @@ func Start(ctx context.Context, cfg Config, dir string, sink func(Event)) (*Clie
 		return nil, err
 	}
 	c := &Client{cfg: cfg, dir: dir, sink: sink, requests: map[string]pendingRequest{}}
-	if c.conn, err = dial(cfg.Command, env, dir, c.receive); err != nil {
+	if c.conn, err = dial(cfg.Command, env, dir, c.receive, cfg.OnProcesses); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, startTimeout)
@@ -214,10 +230,8 @@ func (c *Client) initialize(ctx context.Context) error {
 	var res struct {
 		ProtocolVersion int
 		AgentInfo       struct{ Name, Version string }
-		Capabilities    struct {
-			Auth                struct{ Status *struct{} }
-			SessionCapabilities struct{ Resume *struct{} }
-		} `json:"agentCapabilities"`
+		Capabilities    rawObject `json:"agentCapabilities"`
+		AuthMethods     []struct{ ID string }
 	}
 	err := c.conn.call(ctx, "initialize", object{
 		"protocolVersion":    protocolVersion,
@@ -230,14 +244,16 @@ func (c *Client) initialize(ctx context.Context) error {
 	if res.ProtocolVersion != protocolVersion {
 		return fmt.Errorf("%w: it chose version %d, not %d", ErrProtocol, res.ProtocolVersion, protocolVersion)
 	}
-	c.agent = res.AgentInfo.Name + " " + res.AgentInfo.Version
-	c.status = res.Capabilities.Auth.Status != nil
-	c.resume = res.Capabilities.SessionCapabilities.Resume != nil
+	signIn := len(c.cfg.SignInCommand) > 0
+	for _, m := range res.AuthMethods {
+		signIn = signIn || m.ID == c.cfg.SignInMethod
+	}
+	c.readCapabilities(res.ProtocolVersion, res.AgentInfo.Name+" "+res.AgentInfo.Version, res.Capabilities, signIn)
 	return nil
 }
 
 // Agent returns the name and version that the agent reported.
-func (c *Client) Agent() string { return c.agent }
+func (c *Client) Agent() string { return c.caps.Agent }
 
 // PID returns the agent's process ID.
 func (c *Client) PID() int { return c.conn.cmd.Process.Pid }
@@ -250,7 +266,7 @@ func (c *Client) Close() { c.conn.close() }
 
 // Status reports whether the agent is signed in.
 func (c *Client) Status(ctx context.Context) (Status, error) {
-	if !c.status {
+	if !c.has("auth_status") {
 		return Status{State: "unknown"}, nil
 	}
 	res, err := c.authReport(ctx)
@@ -269,7 +285,14 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	return s, nil
 }
 
-func (c *Client) sessionParams() object {
+// sessionParams fails if the agent cannot give the session what the run needs.
+func (c *Client) sessionParams() (object, error) {
+	if len(c.cfg.Tools) > 0 && !c.has("http_tools") {
+		return nil, fmt.Errorf("%w: harness tools", ErrUnsupported)
+	}
+	if c.cfg.Instructions != "" && !c.has("instructions") {
+		return nil, fmt.Errorf("%w: project instructions", ErrUnsupported)
+	}
 	servers := []any{}
 	for _, t := range c.cfg.Tools {
 		servers = append(servers, object{"type": "http", "name": t.Name, "url": t.URL,
@@ -279,33 +302,47 @@ func (c *Client) sessionParams() object {
 	if c.cfg.SessionMeta != nil {
 		params["_meta"] = c.cfg.SessionMeta
 	}
-	return params
+	if c.cfg.Instructions != "" {
+		params["systemPrompt"] = object{"mode": "append", "content": []any{object{"type": "text", "text": c.cfg.Instructions}}}
+	}
+	return params, nil
 }
 
 // NewSession opens a session and returns its ID.
 func (c *Client) NewSession(ctx context.Context) (string, error) {
 	var res struct {
-		SessionID string `json:"sessionId"`
+		SessionID     string `json:"sessionId"`
+		ConfigOptions []configOption
 	}
-	if err := c.conn.call(ctx, "session/new", c.sessionParams(), &res); err != nil {
+	params, err := c.sessionParams()
+	if err != nil {
+		return "", err
+	}
+	if err := c.conn.call(ctx, "session/new", params, &res); err != nil {
 		return "", err
 	}
 	if res.SessionID == "" {
 		return "", fmt.Errorf("%w: the new session has no ID", ErrProtocol)
 	}
+	c.readSettings(res.ConfigOptions)
 	return res.SessionID, c.openSession(ctx, res.SessionID)
 }
 
 // ResumeSession reopens a session that an earlier process created.
 func (c *Client) ResumeSession(ctx context.Context, id string) error {
-	if !c.resume {
-		return errors.New("this agent cannot resume sessions")
+	if !c.has("resume") {
+		return fmt.Errorf("%w: resuming a session", ErrUnsupported)
 	}
-	params := c.sessionParams()
-	params["sessionId"] = id
-	if err := c.conn.call(ctx, "session/resume", params, nil); err != nil {
+	params, err := c.sessionParams()
+	if err != nil {
 		return err
 	}
+	params["sessionId"] = id
+	var res struct{ ConfigOptions []configOption }
+	if err := c.conn.call(ctx, "session/resume", params, &res); err != nil {
+		return err
+	}
+	c.readSettings(res.ConfigOptions)
 	return c.openSession(ctx, id)
 }
 
@@ -313,12 +350,7 @@ func (c *Client) ResumeSession(ctx context.Context, id string) error {
 func (c *Client) openSession(ctx context.Context, id string) error {
 	for _, name := range slices.Sorted(maps.Keys(c.cfg.SessionOptions)) {
 		want := c.cfg.SessionOptions[name]
-		var res struct {
-			ConfigOptions []struct {
-				ID           string
-				CurrentValue any
-			}
-		}
+		var res struct{ ConfigOptions []configOption }
 		params := object{"sessionId": id, "configId": name, "value": want}
 		if err := c.conn.call(ctx, "session/set_config_option", params, &res); err != nil {
 			return fmt.Errorf("set session option %s: %w", name, err)
@@ -330,6 +362,7 @@ func (c *Client) openSession(ctx context.Context, id string) error {
 		if !confirmed {
 			return fmt.Errorf("the agent did not confirm session option %s = %s", name, want)
 		}
+		c.readSettings(res.ConfigOptions)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -534,15 +567,15 @@ func (c *Client) update(params json.RawMessage) {
 	case "agent_message_chunk":
 		var content struct{ Text string }
 		_ = json.Unmarshal(p.Update.Content, &content) // non-text content has no text
-		c.sink(Event{Kind: Message, Text: content.Text})
+		c.sink(Event{Kind: Message, Text: cut(content.Text)})
 	case "tool_call":
-		c.sink(Event{Kind: Tool, Text: p.Update.Title})
+		c.sink(Event{Kind: Tool, Text: cut(p.Update.Title)})
 	case "agent_thought_chunk":
 		// Hidden reasoning is never recorded.
 	case "tool_call_update", "usage_update", "available_commands_update", "session_info_update", "config_option_update", "current_mode_update":
 		// Bookkeeping that the probe does not show.
 	default:
-		c.sink(Event{Kind: Other, Text: p.Update.Kind})
+		c.sink(Event{Kind: Other, Text: cut(p.Update.Kind)})
 	}
 }
 
@@ -600,7 +633,13 @@ func (c *Client) request(m message) {
 		r.lists[name] = property.Type == "array"
 	}
 	slices.SortFunc(r.Fields, func(a, b Field) int { return strings.Compare(a.Name, b.Name) })
+	r.Text = cut(r.Text)
 	c.mu.Lock()
+	if len(c.requests) >= maxRequests {
+		c.mu.Unlock()
+		c.reject(m.ID, codeOverloaded, "too many open requests")
+		return
+	}
 	c.nextReq++
 	r.ID = "request-" + strconv.Itoa(c.nextReq)
 	c.requests[r.ID] = r

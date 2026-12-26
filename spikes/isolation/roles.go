@@ -56,6 +56,9 @@ func scratchDir(m *fixtures.Manifest, unit string) (string, error) {
 	return filepath.Join(root, "nyx-"+hex.EncodeToString(sum[:4])), err
 }
 
+// checkDir is where a check keeps its files. Agents cannot write there.
+func (w Workspace) checkDir() string { return w.Scratch + "-check" }
+
 // privateDir creates a folder for this user only. It refuses one that someone
 // else made first, as other users can write to the temporary folder.
 func privateDir(path string) error {
@@ -96,7 +99,7 @@ func Workspaces(m *fixtures.Manifest) ([]Workspace, error) {
 		}
 		w := Workspace{Unit: filepath.Base(tree), Tree: tree, Git: filepath.Join(m.Checkout, ".git"),
 			Scratch: scratch, Tools: filepath.Join(root, "tools"), Go: goRoot}
-		for _, dir := range []string{w.Scratch, w.Tools} {
+		for _, dir := range []string{w.Scratch, w.checkDir(), w.Tools} {
 			if err := privateDir(dir); err != nil {
 				return nil, err
 			}

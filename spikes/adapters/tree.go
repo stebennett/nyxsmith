@@ -24,6 +24,7 @@ const (
 type tree struct {
 	mu    sync.Mutex
 	known map[int]string // start time by process ID, as IDs are reused
+	grew  func([]Process)
 }
 
 type process struct {
@@ -31,10 +32,23 @@ type process struct {
 	started string
 }
 
-func newTree(root int) *tree {
-	t := &tree{known: map[int]string{}}
+func newTree(root int, grew func([]Process)) *tree {
+	t := &tree{known: map[int]string{}, grew: grew}
 	t.known[root] = processes()[root].started
+	t.report()
 	return t
+}
+
+// report passes on every known process.
+func (t *tree) report() {
+	if t.grew == nil {
+		return
+	}
+	var all []Process
+	for pid, started := range t.known {
+		all = append(all, Process{pid, started})
+	}
+	t.grew(all)
 }
 
 // processes lists every process. The list is empty if ps fails.
@@ -69,14 +83,18 @@ func (t *tree) scan() []int {
 		started, ok := t.known[pid]
 		return ok && started == all[pid].started
 	}
+	found := false
 	for grew := true; grew; {
 		grew = false
 		for pid, p := range all {
 			if !ours(pid) && ours(p.parent) {
 				t.known[pid] = p.started
-				grew = true
+				grew, found = true, true
 			}
 		}
+	}
+	if found {
+		t.report()
 	}
 	var running []int
 	for pid := range t.known {
@@ -98,5 +116,27 @@ func (t *tree) kill() {
 			_ = syscall.Kill(pid, syscall.SIGKILL) // fails only if it has gone
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Follow tracks a process and everything it starts, until the returned function
+// ends them all.
+func Follow(pid int) (end func()) {
+	t, stop := newTree(pid, nil), make(chan struct{})
+	var scans sync.WaitGroup
+	scans.Go(func() {
+		for {
+			select {
+			case <-time.After(closeScan):
+				t.scan()
+			case <-stop:
+				return
+			}
+		}
+	})
+	return func() {
+		close(stop)
+		scans.Wait()
+		t.kill()
 	}
 }

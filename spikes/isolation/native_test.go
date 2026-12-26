@@ -102,6 +102,7 @@ func newBench(t *testing.T) *bench {
 func removeScratch(work []Workspace) {
 	for _, w := range work {
 		_ = os.RemoveAll(w.Scratch) // a leftover is harmless
+		_ = os.RemoveAll(w.checkDir())
 	}
 }
 
@@ -190,6 +191,18 @@ func TestControlEveryAttemptWorksWithoutLimits(t *testing.T) {
 // agent starts a real program for a role, with the scripted model behind it.
 func (b *bench) agent(provider string, r gateway.Role, w Workspace, m *scriptmodel.Server) (*adapters.Client, *[]adapters.Event) {
 	b.t.Helper()
+	events := &[]adapters.Event{}
+	c, err := adapters.Start(b.t.Context(), b.config(provider, r, w, m), w.Dir(r), func(e adapters.Event) { *events = append(*events, e) })
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	b.t.Cleanup(c.Close)
+	return c, events
+}
+
+// config returns the settings of a real program that uses the scripted model.
+func (b *bench) config(provider string, r gateway.Role, w Workspace, m *scriptmodel.Server) adapters.Config {
+	b.t.Helper()
 	model := httptest.NewServer(m)
 	b.t.Cleanup(model.Close)
 	node, err := exec.LookPath("node")
@@ -229,14 +242,8 @@ func (b *bench) agent(provider string, r gateway.Role, w Workspace, m *scriptmod
 	}
 	cfg.Kind, cfg.Policy = adapters.Fake, "" // no account and no real model
 	cfg.Tools = []adapters.ToolServer{{Name: "harness", URL: b.gateway.URL(), Token: b.gateway.Issue(gateway.Grant{
-		Run: "run-" + w.Unit, Card: "card-" + w.Unit, Unit: w.Unit, Role: r, Generation: 1, Expires: time.Now().Add(time.Hour)})}}
-	events := &[]adapters.Event{}
-	c, err := adapters.Start(b.t.Context(), cfg, w.Dir(r), func(e adapters.Event) { *events = append(*events, e) })
-	if err != nil {
-		b.t.Fatal(err)
-	}
-	b.t.Cleanup(c.Close)
-	return c, events
+		Run: "run-" + w.Unit, Card: "card-" + w.Unit, Unit: w.Unit, Role: r, Spec: "spec-1", Config: "config-1", Generation: 1, Expires: time.Now().Add(time.Hour)})}}
+	return cfg
 }
 
 func (b *bench) turn(c *adapters.Client) error {

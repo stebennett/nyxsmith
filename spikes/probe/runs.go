@@ -3,6 +3,7 @@ package probe
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -34,6 +35,16 @@ const (
 	cancelled = "cancelled" // the agent process has ended
 	blocked   = "blocked"   // needs sign-in, a limit reset or a billing change
 	failed    = "failed"
+
+	completed   = "completed"   // the harness accepted the run's result
+	interrupted = "interrupted" // the probe stopped during the turn
+)
+
+const (
+	answerField = "answer"
+	maxAnswer   = 8 << 10
+	specID      = "spec-1" // the fixture has one approved specification
+	configID    = "config-1"
 )
 
 // runView is the public state of a run.
@@ -42,10 +53,18 @@ type runView struct {
 	Turns      int               `json:"turns"`
 	StopReason string            `json:"stop_reason,omitempty"`
 	Error      string            `json:"error,omitempty"`
+	Reason     string            `json:"reason,omitempty"` // the normalised cause, from adapters.Reason
+	Result     *resultView       `json:"result,omitempty"`
 	ResetsAt   string            `json:"resets_at,omitempty"`
 	CanResume  bool              `json:"can_resume"`
 	Cancelled  string            `json:"cancelled,omitempty"` // how the last cancel ended
 	Request    *adapters.Request `json:"request,omitempty"`
+}
+
+// resultView names the result that the harness accepted.
+type resultView struct {
+	ID   string `json:"id"`
+	Tool string `json:"tool"`
 }
 
 // run is one card-scoped conversation. Server.mu guards its fields.
@@ -58,6 +77,10 @@ type run struct {
 	session string
 	client  *adapters.Client // nil when no process is running
 	view    runView
+
+	attempt   int      // counts the run's agent processes
+	prompts   []string // redacted, to rebuild a lost session
+	processes []adapters.Process
 }
 
 // conflict is a command that the current state does not allow.
@@ -66,17 +89,18 @@ type conflict string
 func (c conflict) Error() string { return string(c) }
 
 func (s *Server) log(r *run, kind, text string) {
-	e := event{Type: kind}
+	e := event{Kind: kind}
 	if r != nil {
 		e = r.event(kind)
 	}
-	e.Text = s.redact.String(text)
+	e.Payload.Text = s.redact.String(text)
 	s.events.add(e)
 }
 
 // event returns a new event about a run.
 func (r *run) event(kind string) event {
-	return event{Type: kind, RunID: r.id, Runner: r.runner.Name, Kind: r.runner.Kind, Role: r.role, Unit: r.work.Unit}
+	return event{Kind: kind, RunID: r.id, AttemptID: r.id + "." + strconv.Itoa(r.attempt),
+		Payload: payload{Runner: r.runner.Name, Source: r.runner.Kind, Role: r.role, Unit: r.work.Unit}}
 }
 
 // Audited shows a tool request on the page of the run that made it.
@@ -91,13 +115,14 @@ func (s *Server) Audited(e gateway.Entry) {
 	s.log(r, "audit", text)
 }
 
-// setView changes a run and publishes the result. The caller holds s.mu.
+// setView changes a run, saves it and publishes the result. The caller holds s.mu.
 func (s *Server) setView(r *run, change func(*runView)) {
 	change(&r.view)
-	r.view.CanResume = r.client == nil && r.session != "" && r.view.State != starting
+	r.view.CanResume = r.client == nil && len(r.prompts) > 0 && !slices.Contains([]string{starting, waiting, completed}, r.view.State)
+	_ = s.save() // launch refuses to go on after a failure
 	v := r.view
 	e := r.event("run")
-	e.Run = &v
+	e.Payload.Run = &v
 	s.events.add(e)
 }
 
@@ -133,48 +158,84 @@ func (s *Server) startRun(in promptInput) (string, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	active := 0
-	for _, r := range s.runs {
-		if r.client == nil && r.view.State != starting {
-			continue
-		}
-		active++
-		if in.Role == gateway.Implementer && r.role == in.Role && r.work.Unit == in.Unit {
-			return "", conflict(in.Unit + " already has an implementer")
-		}
-	}
-	if active >= maxActive || s.closed {
-		return "", conflict("too many runs are open; end one first")
-	}
 	r := &run{id: "run-" + strconv.Itoa(len(s.runs)+1), runner: runner, role: in.Role, work: work}
-	s.runs[r.id] = r
+	if err := s.room(r); err != nil {
+		return "", err
+	}
+	s.runs[r.id], s.order = r, append(s.order, r)
 	s.launch(r, in.Prompt)
 	return r.id, nil
 }
 
+// room reports whether r may start an agent now. A card's role has one agent at
+// a time. The caller holds s.mu.
+func (s *Server) room(r *run) error {
+	active := 0
+	for _, other := range s.runs {
+		if other == r || other.client == nil && other.view.State != starting {
+			continue
+		}
+		active++
+		if r.role != "" && other.role == r.role && other.work.Unit == r.work.Unit {
+			return conflict(fmt.Sprintf("%s already has an active %s", r.work.Unit, r.role))
+		}
+	}
+	if active >= maxActive || s.closed {
+		return conflict("too many runs are open; end one first")
+	}
+	return nil
+}
+
 // configure returns the settings and folder for a run's next process. Each
-// process gets a token of its own.
+// process gets a token of its own, and makes those of earlier attempts stale.
 func (s *Server) configure(r *run) (adapters.Config, string, error) {
 	if r.role == "" {
-		return r.runner.Config, s.options.Fixture.Worktrees[0], nil
+		cfg := r.runner.Config
+		cfg.OnProcesses = func(p []adapters.Process) { s.processes(r, p) }
+		return cfg, s.options.Fixture.Worktrees[0], nil
 	}
 	cfg, err := r.runner.Limit(r.runner.Config, r.role, r.work)
 	if err != nil {
 		return cfg, "", err
 	}
 	s.options.Gateway.Revoke(r.id)
+	card := "card-" + r.work.Unit
+	generation, err := s.options.Gateway.NextGeneration(card, r.role)
+	if err != nil {
+		return cfg, "", err
+	}
+	cfg.OnProcesses = func(p []adapters.Process) { s.processes(r, p) }
+	cfg.Instructions = roleInstructions(r.role)
 	cfg.Tools = []adapters.ToolServer{{Name: "harness", URL: s.options.Gateway.URL(), Token: s.options.Gateway.Issue(gateway.Grant{
-		Run: r.id, Card: "card-" + r.work.Unit, Unit: r.work.Unit, Role: r.role, Generation: 1, Expires: time.Now().Add(tokenLife)})}}
+		Run: r.id, Card: card, Unit: r.work.Unit, Spec: specID, Config: configID, Role: r.role, Generation: generation, Expires: time.Now().Add(tokenLife)})}}
 	if s.options.onLaunch != nil {
 		s.options.onLaunch(cfg)
 	}
 	return cfg, r.work.Dir(r.role), nil
 }
 
+// roleInstructions tells an agent how to use the harness. Its limits do not
+// depend on this text.
+func roleInstructions(role gateway.Role) string {
+	return "You are the " + string(role) + " for one unit of work. The harness gives you tools named harness. " +
+		"Start with get_card_context. Give your result only through your harness tools; text in a message is not a result. " +
+		"If you need a decision from the driver, call ask_driver and end your turn. You cannot commit, push or merge. " +
+		"Change files with your file editing tool, and keep shell commands plain: the harness refuses anything that needs approval."
+}
+
+// processes keeps the list of what an agent has started, so that a restarted
+// probe can end it.
+func (s *Server) processes(r *run, list []adapters.Process) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r.processes = list
+	_ = s.save() // launch refuses to go on after a failure
+}
+
 // drop forgets a run's process, which has ended or is about to, and its token.
 // The caller holds s.mu.
 func (s *Server) drop(r *run) {
-	r.client = nil
+	r.client, r.processes = nil, nil
 	if r.role != "" {
 		s.options.Gateway.Revoke(r.id)
 	}
@@ -183,13 +244,21 @@ func (s *Server) drop(r *run) {
 // launch starts an agent process for r and gives it a prompt. It resumes the
 // run's session if there is one. The caller holds s.mu.
 func (s *Server) launch(r *run, prompt string) {
+	r.attempt++
+	earlier := r.prompts
+	r.prompts = append(slices.Clone(earlier), s.redact.String(prompt))
 	s.setView(r, func(v *runView) { *v = runView{State: starting, Turns: v.Turns} })
 	s.log(r, "prompt", prompt)
+	err := s.saveErr
 	s.work.Add(1)
 	go func() {
 		defer s.work.Done()
 		ctx, cancel := context.WithTimeout(s.ctx, turnTimeout)
 		defer cancel()
+		if err != nil {
+			s.finish(r, "", err)
+			return
+		}
 		cfg, dir, err := s.configure(r)
 		if err != nil {
 			s.finish(r, "", err)
@@ -204,10 +273,16 @@ func (s *Server) launch(r *run, prompt string) {
 		r.client, r.agent = client, client.Agent()
 		session := r.session
 		s.mu.Unlock()
+		if session != "" {
+			err = client.ResumeSession(ctx, session)
+			if reason := adapters.Reason(err); err != nil && (reason == "unsupported" || reason == "agent_error") {
+				s.log(r, "recovered", "The agent could not reopen its session. A new one starts from the saved prompts.")
+				session = ""
+			}
+		}
 		if session == "" {
 			session, err = client.NewSession(ctx)
-		} else {
-			err = client.ResumeSession(ctx, session)
+			prompt = rebuild(earlier, prompt)
 		}
 		if err != nil {
 			s.finish(r, "", err)
@@ -222,6 +297,15 @@ func (s *Server) launch(r *run, prompt string) {
 	}()
 }
 
+// rebuild adds the driver's earlier messages to a prompt for a new session.
+func rebuild(earlier []string, prompt string) string {
+	if len(earlier) == 0 {
+		return prompt
+	}
+	return "Your earlier session was lost. Its files are unchanged. These were your messages, oldest first:\n\n" +
+		strings.Join(earlier, "\n\n") + "\n\nContinue with this message:\n\n" + prompt
+}
+
 func (s *Server) prompt(r *run, prompt string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -229,6 +313,7 @@ func (s *Server) prompt(r *run, prompt string) error {
 		return conflict("the run is " + r.view.State + ", so it cannot take a prompt")
 	}
 	client := r.client
+	r.prompts = append(r.prompts, s.redact.String(prompt))
 	s.setView(r, func(v *runView) { *v = runView{State: running, Turns: v.Turns + 1} })
 	s.log(r, "prompt", prompt)
 	s.work.Add(1)
@@ -248,6 +333,12 @@ func (s *Server) resume(r *run, prompt string) error {
 	if !r.view.CanResume {
 		return conflict("the run is " + r.view.State + " and cannot be resumed")
 	}
+	if r.runner.Blocked != "" {
+		return conflict(r.runner.Name + " is blocked: " + r.runner.Blocked)
+	}
+	if err := s.room(r); err != nil {
+		return err
+	}
 	s.launch(r, prompt)
 	return nil
 }
@@ -259,6 +350,13 @@ func (s *Server) cancel(r *run) error {
 		return conflict("the run is " + r.view.State + ", so there is nothing to cancel")
 	}
 	client := r.client
+	if client == nil { // a question that outlasted its agent
+		if err := s.options.Gateway.Answered(r.id, r.view.Request.ID); err != nil {
+			return err
+		}
+		s.setView(r, func(v *runView) { v.State, v.Request, v.Cancelled = cancelled, nil, "the question was withdrawn" })
+		return nil
+	}
 	s.setView(r, func(v *runView) { v.State, v.Request = stopping, nil })
 	s.work.Add(1)
 	go func() {
@@ -271,7 +369,10 @@ func (s *Server) cancel(r *run) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.drop(r)
-		s.setView(r, func(v *runView) { v.State, v.Cancelled = cancelled, how })
+		s.setView(r, func(v *runView) {
+			v.State, v.Cancelled = cancelled, how
+			s.settle(r, v) // a result that came before the cancel stands
+		})
 	}()
 	return nil
 }
@@ -291,9 +392,13 @@ func (s *Server) end(r *run) error {
 	return nil
 }
 
-// finish records how a turn ended. An agent stays open only after a normal end.
+// finish records how a turn ended. An agent stays open only after a normal end
+// that left no result or question.
 func (s *Server) finish(r *run, stop string, err error) {
 	view := runView{State: ready, StopReason: stop}
+	s.mu.Lock()
+	client := r.client
+	s.mu.Unlock()
 	if err != nil {
 		// The run's own agent may still report an account that was signed out, so
 		// ask a new one before blaming billing.
@@ -301,15 +406,18 @@ func (s *Server) finish(r *run, stop string, err error) {
 			err = adapters.ErrAuthRequired
 		}
 		view = s.failure(err)
-		s.mu.Lock()
-		client := r.client
-		s.mu.Unlock()
-		if client != nil {
-			// Closing waits for updates to be handled, which needs s.mu.
-			client.Close()
-			if d := strings.TrimSpace(client.Diagnostics()); d != "" && view.State == failed {
-				s.log(r, "diagnostic", d)
-			}
+		if view.Reason == "limit" && view.ResetsAt == "" && client != nil {
+			view.ResetsAt = s.resetTime(client)
+		}
+	}
+	s.mu.Lock()
+	settled := s.settle(r, &view)
+	s.mu.Unlock()
+	if client != nil && (err != nil || settled) {
+		// Closing waits for updates to be handled, which needs s.mu.
+		client.Close()
+		if d := strings.TrimSpace(client.Diagnostics()); d != "" && view.State == failed {
+			s.log(r, "diagnostic", d)
 		}
 	}
 	s.mu.Lock()
@@ -317,8 +425,11 @@ func (s *Server) finish(r *run, stop string, err error) {
 	if r.view.State == stopping || r.view.State == cancelled {
 		return // cancel reports the result
 	}
-	if err != nil {
+	if err != nil || settled {
 		s.drop(r)
+	}
+	if view.Result != nil {
+		s.showResult(r)
 	}
 	s.setView(r, func(v *runView) {
 		view.Turns = v.Turns
@@ -326,13 +437,42 @@ func (s *Server) finish(r *run, stop string, err error) {
 	})
 }
 
+// showResult publishes the content of a run's accepted result.
+func (s *Server) showResult(r *run) {
+	o := s.options.Gateway.Result(r.id)
+	var input any
+	var b strings.Builder
+	out := json.NewEncoder(&b)
+	out.SetEscapeHTML(false) // the page inserts it as text
+	out.SetIndent("", "  ")
+	if json.Unmarshal(o.Input, &input) != nil || out.Encode(input) != nil {
+		return // unreachable: the gateway decoded it
+	}
+	s.log(r, "outcome", o.ID+" from "+o.Tool+"\n"+b.String())
+}
+
+// resetTime asks when an exceeded window resets. The latest one decides, as
+// every window must have room. It is empty if the agent does not say.
+func (s *Server) resetTime(client *adapters.Client) string {
+	ctx, cancel := context.WithTimeout(s.ctx, cancelGrace)
+	defer cancel()
+	limits, _ := client.Limits(ctx) // no answer leaves the time unknown
+	latest := ""
+	for _, l := range limits {
+		if l.State == "exceeded" {
+			latest = max(latest, l.ResetsAt)
+		}
+	}
+	return s.redact.String(latest)
+}
+
 // failure describes an error from an agent.
 func (s *Server) failure(err error) runView {
-	view := runView{State: failed, Error: s.redact.String(err.Error())}
+	view := runView{State: failed, Error: s.redact.String(err.Error()), Reason: adapters.Reason(err)}
 	if errors.Is(err, adapters.ErrBilling) {
 		view.State = blocked // the text says what was not proven
 	}
-	for _, known := range []error{adapters.ErrAuthRequired, adapters.ErrLimit} {
+	for _, known := range []error{adapters.ErrAuthRequired, adapters.ErrLimit, adapters.ErrOverloaded} {
 		if errors.Is(err, known) {
 			view.State, view.Error = blocked, known.Error()
 		}
@@ -367,11 +507,43 @@ func (s *Server) receive(r *run, e adapters.Event) {
 func (s *Server) answer(r *run, requestID string, a adapters.Answer) error {
 	s.mu.Lock()
 	client := r.client
-	s.mu.Unlock()
 	if client == nil {
-		return conflict("the run has no open agent")
+		defer s.mu.Unlock()
+		return s.answerQuestion(r, requestID, a)
 	}
+	s.mu.Unlock()
 	return client.Answer(requestID, a)
+}
+
+// answerQuestion gives the driver's decision on an ask_driver question to a new
+// agent process, as the run's next message. The caller holds s.mu.
+func (s *Server) answerQuestion(r *run, requestID string, a adapters.Answer) error {
+	var q *gateway.Question
+	if r.role != "" && r.view.State == waiting {
+		q = s.options.Gateway.Pending(r.id)
+	}
+	if q == nil || q.ID != requestID {
+		return conflict("that question is not open")
+	}
+	text := strings.TrimSpace(a.Content[answerField])
+	reply := "The driver answered: " + text
+	switch {
+	case a.Action == "decline" && len(a.Content) == 0:
+		text, reply = "declined", "The driver declined to answer. Do not assume an answer. If you cannot go on without one, say so."
+	case a.Action != "accept" || text == "" || len(a.Content) != 1 || len(text) > maxAnswer:
+		return errors.New("the answer is not valid")
+	}
+	if r.runner.Blocked != "" {
+		return conflict(r.runner.Name + " is blocked: " + r.runner.Blocked)
+	}
+	if err := s.room(r); err != nil {
+		return err
+	}
+	s.log(r, string(adapters.Resolved), text)
+	// The answer is saved with the run before the question closes. A crash in
+	// between asks the driver again, which is better than losing the answer.
+	s.launch(r, "You asked: "+q.Text+"\n\n"+reply)
+	return s.options.Gateway.Answered(r.id, q.ID)
 }
 
 // signIn runs a runner's sign-in in its own process and waits for the result.
@@ -386,19 +558,27 @@ func (s *Server) signOut(ctx context.Context, runner Runner) error {
 }
 
 func (s *Server) status(ctx context.Context, runner Runner) adapters.Status {
-	unknown := adapters.Status{State: "unknown"}
+	st, _ := s.inspect(ctx, runner)
+	return st
+}
+
+// inspect asks a new agent process who is signed in and what it can do.
+func (s *Server) inspect(ctx context.Context, runner Runner) (st adapters.Status, caps *adapters.Capabilities) {
+	st = adapters.Status{State: "unknown"}
 	if runner.Blocked != "" {
-		return unknown
+		return st, nil
 	}
-	st := unknown
-	err := s.withAgent(ctx, runner, func(ctx context.Context, c *adapters.Client) (err error) {
-		st, err = c.Status(ctx)
+	// After an error the state stays unknown.
+	_ = s.withAgent(ctx, runner, func(ctx context.Context, c *adapters.Client) error {
+		all := c.Capabilities()
+		caps = &all
+		got, err := c.Status(ctx)
+		if err == nil {
+			st = adapters.Status{State: got.State, Label: s.redact.String(got.Label)}
+		}
 		return err
 	})
-	if err != nil {
-		return unknown
-	}
-	return adapters.Status{State: st.State, Label: s.redact.String(st.Label)}
+	return st, caps
 }
 
 func (s *Server) withAgent(ctx context.Context, runner Runner, do func(context.Context, *adapters.Client) error) error {

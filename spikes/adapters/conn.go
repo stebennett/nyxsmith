@@ -78,7 +78,7 @@ type conn struct {
 	broken  error // the first protocol error
 }
 
-func dial(command, env []string, dir string, handle func(message)) (*conn, error) {
+func dial(command, env []string, dir string, handle func(message), onProcesses func([]Process)) (*conn, error) {
 	c := &conn{cmd: exec.Command(command[0], command[1:]...), handle: handle,
 		done: make(chan struct{}), pending: map[string]chan message{}}
 	c.cmd.Dir, c.cmd.Env, c.cmd.Stderr = dir, env, &c.stderr
@@ -99,7 +99,7 @@ func dial(command, env []string, dir string, handle func(message)) (*conn, error
 		return nil, errors.Join(fmt.Errorf("start agent: %w", err), r.Close(), w.Close())
 	}
 	_ = w.Close() // the child has its own copy
-	c.tree = newTree(c.cmd.Process.Pid)
+	c.tree = newTree(c.cmd.Process.Pid, onProcesses)
 	ended, exited := make(chan struct{}), make(chan struct{})
 	go func() {
 		for {
